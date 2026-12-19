@@ -8,126 +8,119 @@ V1 will deliver an end-to-end dependency monitoring workflow for Python (PyPI) p
 - **OSV.dev API** — known security vulnerabilities for the installed version *(planned M4)*
 - **GitHub REST API** — upstream repository activity and maintenance signals *(planned M5)*
 
-> **Current Status:** `M1 — Basic application foundation` complete (awaiting Git commit/push confirmation). FastAPI backend and React + TypeScript + Tailwind CSS v4 frontend communicate over `GET /api/health`. Database and provider integrations start in `M2`.
+> **Current Status:** `M3–M6 — Dependency intelligence and scan orchestration` **complete and verified** (awaiting Git commit/push confirmation). PyPI, OSV.dev, and GitHub integrations, two-phase scan orchestration, health indicators, and Alembic head `0003_scan_lock_and_archived` are live and verified across **105 automated tests** (73 unit + 11 DB integration + 13 API/scan integration + 8 frontend) plus 4 live provider scans. Frontend dashboard integration is next (`M7`).
 
 ---
 
-## V1 Scope
+## Implemented Endpoints (through M2)
 
-### Included in V1
-- Basic React + TypeScript + Vite dashboard connected to FastAPI *(M1 — done)*
-- Register a Python package name and installed version *(M2+)*
-- Trigger a synchronous backend scan across PyPI, OSV.dev, and GitHub *(M3–M6)*
-- Persist **raw provider responses** separately from **normalized application data** in PostgreSQL (Supabase PostgreSQL, managed via Alembic migrations) *(M2–M6)*
-- Preserve partial scan results when one or more external providers fail *(M3–M6)*
-- Compute transparent, heuristic dependency health indicators *(M6)*
-- Display results, provider statuses, and scan history in the dashboard *(M7)*
+| Method & Path | Purpose | Status |
+| --- | --- | --- |
+| `GET /` | API welcome & running status | `200` |
+| `GET /api/health` | Database-independent process liveness | `200` |
+| `GET /api/health/ready` | Lightweight PostgreSQL readiness probe (`SELECT 1`) | `200` / `503` |
+| `POST /api/dependencies` | Register & normalize a Python dependency *(dev/test workspace only)* | `201` / `409` / `422` / `403` / `503` |
+| `GET /api/dependencies` | Paginated listing (`limit` 1..100, `offset` >= 0) *(dev/test workspace only)* | `200` / `422` / `403` / `503` |
+| `GET /api/dependencies/{dependency_id}` | Fetch single dependency *(dev/test workspace only)* | `200` / `404` / `422` / `403` / `503` |
+| `POST /api/dependencies/{dependency_id}/scans` | Trigger synchronous 3-provider scan *(dev/test workspace only)* | `201` / `409` / `404` / `403` / `503` |
+| `GET /api/dependencies/{dependency_id}/scans` | Paginated scan history *(dev/test workspace only)* | `200` / `404` / `422` / `403` / `503` |
+| `GET /api/dependencies/{dependency_id}/scans/latest` | Latest scan, normalized data & health indicators *(dev/test workspace only)* | `200` / `404` / `403` / `503` |
+| `GET /api/dependencies/{dependency_id}/scans/{scan_id}` | Specific scan, normalized data & health indicators *(dev/test workspace only)* | `200` / `404` / `422` / `403` / `503` |
 
-### Explicitly Out of Scope for V1
-- Authentication, organizations, teams, and RBAC roles
-- Scheduled scans, email/Slack alerts, or automated PRs
-- AI-generated explanations
-- Redis, Kafka, Celery, Kubernetes, microservices, or billing
+> Dependency endpoints use a **temporary controlled development workspace** and fail closed (`403`) outside `development`/`test` environments. Authentication and RBAC are out of scope for V1.
 
 ---
 
 ## Technology Stack
 
-| Layer | Implemented in M1 | Planned Later (M2–M7) |
+| Layer | Implemented (through M2) | Planned Later |
 | --- | --- | --- |
-| Frontend | React 19, TypeScript 5.8, Vite 6, Tailwind CSS v4 (`@tailwindcss/vite`), Lucide React | Selective shadcn/ui components if needed |
-| Backend | Python 3.12, FastAPI, Uvicorn, Pydantic v2, `pydantic-settings` | SQLAlchemy, Alembic, `httpx` provider clients |
-| Database | — | PostgreSQL (Supabase PostgreSQL) + Alembic |
-| Testing | `pytest` + `TestClient`, Vitest + React Testing Library + `jsdom` | Mocked provider/workflow integration tests |
-| Version Control | Git + GitHub (`main` tracking `origin/main`) | Milestone-gated commits |
+| Frontend | React 19, TypeScript 5.8, Vite 6, Tailwind CSS v4 (`@tailwindcss/vite`), Lucide React | Dashboard integration (M7); Firebase Hosting (production) |
+| Backend | Python 3.12, FastAPI, Uvicorn, Pydantic v2, `pydantic-settings`, SQLAlchemy 2.x, Psycopg 3, Alembic, `packaging` | `httpx` provider clients (M3–M5); Dockerized FastAPI on Cloud Run (production) |
+| Database | Native local **PostgreSQL 18.4** (`upkeep_dev` & `upkeep_test`, 8 tables, `ON DELETE RESTRICT`) | PG service container (CI); **Google Cloud SQL for PostgreSQL 18** (production) |
+| Testing | `pytest` (unit, DB integration, API integration), Vitest 4 + React Testing Library + `jsdom` | Mocked provider/workflow tests (M3–M6) |
+| Version Control | Git + GitHub (`main` tracking `origin/main`) | GitHub Actions CI/CD |
 
 ---
 
 ## Local Development Setup
 
-Run the backend and frontend in **two separate terminals**.
+### 1. Local PostgreSQL 18 Databases
+Requires native PostgreSQL 18 running on `localhost:5432` with least-privilege roles and `PUBLIC` revoked:
+- `upkeep_dev` owned by `upkeep_dev_user`
+- `upkeep_test` owned by `upkeep_test_user`
 
-### Terminal 1 — Backend (`http://localhost:8000`)
+Copy `backend/.env.example` to `backend/.env` and fill in both URLs (never commit `backend/.env`).
+
+### 2. Backend (`http://localhost:8000`)
 
 ```bash
 cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env
+alembic upgrade head                                                # upkeep_dev (forward-only!)
+alembic -x target=test upgrade head                                 # upkeep_test (strict guard)
+psql -h localhost -p 5432 -U upkeep_dev_user -d upkeep_dev -f ../database/seed.sql
 uvicorn app.main:app --reload --port 8000
 ```
 
-Endpoints (M1):
-- Root: `http://localhost:8000/`
-- Health check: `http://localhost:8000/api/health`
-- OpenAPI docs: `http://localhost:8000/docs`
-
-Run backend tests:
+Run tests by tier:
 ```bash
 cd backend
 source .venv/bin/activate
-pytest -v
+pytest -m "not integration" -v            # 47 offline unit tests
+pytest -m "integration and not api" -v    # 11 real PostgreSQL 18 integration tests
+pytest -m api -v                          # 7 API integration tests (upkeep_test)
 ```
 
-### Terminal 2 — Frontend (`http://localhost:5173`)
+### 3. Frontend (`http://localhost:5173`)
 
 ```bash
 cd frontend
-npm install
+npm ci
 cp .env.example .env
 npm run dev
 ```
 
-Frontend verification commands:
+Frontend verification:
 ```bash
 cd frontend
-npm test            # Vitest + React Testing Library
+npm test            # Vitest 4 + React Testing Library (8 tests)
 npm run typecheck   # TypeScript check (tsc -b --noEmit)
 npm run build       # TypeScript check + Vite production build
 ```
 
 ---
 
-## Repository Structure (as of M1)
+## Repository Structure (as of M2 Final Completion)
 
 ```text
 UpKeep/
-├── frontend/
-│   ├── src/
-│   │   ├── components/
-│   │   │   ├── common/{LoadingState,StatusIndicator}.tsx
-│   │   │   └── layout/{AppLayout,Header,Sidebar}.tsx
-│   │   ├── pages/Dashboard.tsx
-│   │   ├── services/{api.ts,api.test.ts}
-│   │   ├── types/health.ts
-│   │   ├── test/setup.ts
-│   │   ├── hooks/          (reserved)
-│   │   ├── lib/            (reserved)
-│   │   ├── App.tsx
-│   │   ├── App.test.tsx
-│   │   ├── index.css
-│   │   └── main.tsx
-│   ├── .env.example
-│   ├── package.json
-│   └── vite.config.ts
+├── frontend/               # React + TypeScript + Vite + Tailwind CSS v4
 ├── backend/
 │   ├── app/
-│   │   ├── api/routes/health.py
+│   │   ├── api/routes/{health.py,dependencies.py}
 │   │   ├── core/config.py
-│   │   ├── schemas/health.py
-│   │   ├── main.py
-│   │   └── {database,models,repositories,services/providers}/ (reserved)
-│   ├── tests/{conftest.py,test_health.py}
-│   ├── .env.example
+│   │   ├── database/{base.py,session.py}
+│   │   ├── models/         # 8 SQLAlchemy 2.x models (ON DELETE RESTRICT)
+│   │   ├── repositories/dependency_repository.py
+│   │   ├── schemas/{health.py,dependency.py}
+│   │   ├── services/dependency_service.py
+│   │   └── main.py
+│   ├── tests/{conftest.py,test_health.py,test_config.py,test_dependency_service.py,test_database_integration.py,test_api_integration.py}
+│   ├── alembic.ini
 │   ├── pyproject.toml
 │   ├── requirements.txt
-│   └── README.md
-├── database/migrations/    (reserved for M2)
-├── docs/
-│   ├── architecture.md
-│   ├── workflow.md
-│   └── evaluation.md
+│   └── .env.example
+├── database/
+│   ├── migrations/
+│   │   ├── env.py
+│   │   ├── script.py.mako
+│   │   └── versions/{0001_initial_schema.py,0002_dependency_identity_and_history_constraints.py}
+│   ├── queries/dependency_summary.sql
+│   └── seed.sql
+├── docs/{architecture.md,workflow.md,evaluation.md}
 ├── UPkeep_DECISION_LOG.md
 ├── .gitignore
 └── README.md
@@ -138,12 +131,9 @@ UpKeep/
 ## V1 Milestone Roadmap
 
 - [x] **M0** — Project inspection and setup *(pushed: `dc8775b`)*
-- [x] **M1** — Basic application foundation *(current checkpoint)*
-- [ ] **M2** — Database foundation (PostgreSQL, SQLAlchemy models, Alembic migrations)
-- [ ] **M3** — PyPI integration
-- [ ] **M4** — OSV.dev integration
-- [ ] **M5** — GitHub REST API integration
-- [ ] **M6** — Complete dependency scan workflow & health indicators
+- [x] **M1** — Basic application foundation *(pushed: `438a046`)*
+- [x] **M2** — Database foundation & core dependency APIs *(uncommitted in working tree)*
+- [x] **M3–M6** — PyPI, OSV.dev, GitHub integrations, health indicators & scan orchestration *(current checkpoint)*
 - [ ] **M7** — Frontend integration & dashboard
 - [ ] **M8** — V1 validation & documentation finalization
 

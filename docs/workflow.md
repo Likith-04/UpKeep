@@ -2,7 +2,53 @@
 
 This document tracks the **actual** end-to-end dependency monitoring workflow for V1. It will be updated as each milestone is implemented and verified.
 
-> **Status at M1:** The frontend-to-backend health-check workflow below is **implemented and verified**. The full dependency scan orchestration blueprint follows and lands incrementally across `M2`–`M6`.
+> **Status at M3–M6 Completion:** The complete backend dependency intelligence engine is **implemented and verified** against live PyPI, OSV.dev, GitHub, and PostgreSQL 18.4 (`0003_scan_lock_and_archived`). Frontend dashboard integration lands in `M7`.
+
+### Scan Status Transition Rules
+- `running` (claimed atomically in TX 1; blocked by partial unique index if already active)
+- `running → completed`: PyPI OK **AND** OSV OK **AND** (GitHub OK **OR** GitHub `not_applicable`).
+- `running → partial`: At least one provider succeeded, and at least one applicable provider failed/unavailable.
+- `running → failed`: No provider succeeded (or unexpected internal error via fallback safety net).
+
+### Health Indicator Rules (Heuristic — Not an Official Rating)
+- **Security:** `vulnerabilities_detected` (OSV OK, >0), `no_known_vulnerabilities` (OSV OK, 0), `unknown` (OSV failed/missing, count=`NULL`).
+- **Version freshness (PEP 440):** `up_to_date`, `update_available`, `ahead_of_latest`, `unknown`.
+- **Repository maintenance:** `archived`, `recently_active` (≤ `REPO_INACTIVITY_THRESHOLD_DAYS`, default `365`), `inactive` (> `365`), `unknown`.
+- **Overall indicator:** `needs_attention` (known vulns) > `incomplete_assessment` (any `unknown`) > `monitor` (archived/inactive/update available) > `healthy`.
+
+## M2 Dependency Registration & Readiness Workflow
+
+```mermaid
+flowchart LR
+    C["Client"] -->|"GET /api/health"| L["Liveness (200)\nDB-independent"]
+    C -->|"GET /api/health/ready"| R["SELECT 1 Probe\n200 ready | 503 not_ready"]
+    C -->|"POST /api/dependencies"| ENV{"APP_ENV in\n(development, test)?"}
+    ENV -->|"No"| F403["403 Forbidden\n(Fail closed)"]
+    ENV -->|"Yes"| WS{"Dev org/team\nexists?"}
+    WS -->|"No"| F503["503 Service Unavailable"]
+    WS -->|"Yes"| NORM["Validate & normalize\nPEP 508 + PEP 440"]
+    NORM -->|"Invalid"| F422["422 Unprocessable Content"]
+    NORM -->|"Valid"| DB["INSERT into dependencies\n(DB UNIQUE constraint)"]
+    DB -->|"OK"| F201["201 Created"]
+    DB -->|"IntegrityError"| F409["409 Conflict (rollback)"]
+```
+
+## M2 Database Migration & Testing Workflow
+
+```mermaid
+flowchart LR
+    ENV["backend/.env\n(DATABASE_URL / TEST_DATABASE_URL)"] --> CFG["core/config.py\n(Settings)"]
+    CFG --> ALEMBIC["backend/alembic.ini\n-> database/migrations/env.py"]
+    ALEMBIC -->|"alembic upgrade head"| DEV[("upkeep_dev\n(upkeep_dev_user)")]
+    ALEMBIC -->|"alembic -x target=test upgrade head\n+ _test safety guard"| TEST[("upkeep_test\n(upkeep_test_user)")]
+    TEST --> INTEG["pytest -m integration\n(rollback-isolated sessions)"]
+```
+
+- **Unit tests (`pytest -m "not integration"`):** Run offline with zero database dependency.
+- **Integration tests (`pytest -m integration`):** Require `TEST_DATABASE_URL` pointing to an isolated `*_test` database and verify `upgrade -> downgrade -> upgrade`, isolation, constraints, JSONB, rollback, and cascades.
+- **Future CI/CD:** GitHub Actions will spin up a disposable PostgreSQL service container and run migrations as a controlled step prior to tests/deployment.
+
+---
 
 ## Implemented M1 Workflow: Frontend-to-Backend Health Check
 
@@ -92,10 +138,13 @@ Each external provider call is isolated so one outage never hides data from the 
 
 ## API Surface (V1)
 
-- `GET /` — API welcome message and running status (**implemented in M1**)
-- `GET /api/health` — backend process health check (**implemented in M1**; does not check DB/providers yet)
-- `POST /api/dependencies` — register a dependency *(planned M2+)*
-- `POST /api/dependencies/{dependency_id}/scan` — trigger the 3-provider scan *(planned M6)*
-- `GET /api/dependencies` — list dependencies and latest summaries *(planned M6)*
-- `GET /api/dependencies/{dependency_id}` — dependency details, vulnerabilities, repo health, indicators *(planned M6)*
-- `GET /api/dependencies/{dependency_id}/scans` — scan history *(planned M6)*
+- `GET /` — API welcome message and running status (**implemented M1**)
+- `GET /api/health` — database-independent backend liveness (**implemented M1**)
+- `GET /api/health/ready` — lightweight PostgreSQL readiness check (`200` / `503`, **implemented M2**)
+- `POST /api/dependencies` — validate, normalize, and register a dependency in the dev workspace (**implemented M2**; PyPI existence check starts in M3)
+- `GET /api/dependencies` — paginated deterministic listing scoped to dev workspace (**implemented M2**)
+- `GET /api/dependencies/{dependency_id}` — retrieve a dependency scoped to dev workspace (**implemented M2**)
+- `POST /api/dependencies/{dependency_id}/scans` — trigger synchronous 3-provider scan (**implemented M3–M6**; returns `201` / `409` / `404` / `403` / `503`)
+- `GET /api/dependencies/{dependency_id}/scans` — paginated scan history (**implemented M3–M6**)
+- `GET /api/dependencies/{dependency_id}/scans/latest` — latest scan + normalized results + health indicators (**implemented M3–M6**; registered before `/{scan_id}`)
+- `GET /api/dependencies/{dependency_id}/scans/{scan_id}` — specific scan + normalized results + health indicators (**implemented M3–M6**)

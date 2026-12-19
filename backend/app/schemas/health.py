@@ -11,8 +11,15 @@ class RootResponse(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    """Response model for the application health endpoint."""
+    """Response model for the database-independent liveness endpoint."""
 
     status: Literal["healthy"]
     application: str
     version: str
+
+
+class ReadinessResponse(BaseModel):
+    """Response model for the database readiness probe endpoint."""
+
+    status: Literal["ready", "not_ready"]
+    database: Literal["connected", "unavailable"]

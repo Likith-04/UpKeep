@@ -1,3 +1,7 @@
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+    "integration: tests requiring the isolated local PostgreSQL database upkeep_test",
+    "api: API integration tests against FastAPI endpoints and real PostgreSQL upkeep_test",
+]

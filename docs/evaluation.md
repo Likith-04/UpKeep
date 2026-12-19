@@ -87,16 +87,87 @@ This document tracks **actual** verification results for each milestone, alongsi
 | Live Failure/Recovery Phase 2 (Disconnected) | Stop FastAPI, click `Retry` (no reload) | `Backend API Disconnected`, alert shown, stale data (`UPkeep API`, `Healthy`, `0.1.0`, `09:41:45`) completely cleared, `Retry` re-enabled (`final_step_40.png`) | Pass |
 | Live Failure/Recovery Phase 3 (Recovered) | Restart FastAPI, click `Retry` (no reload) | Restored `Connected`, `UPkeep API`, `Healthy`, `0.1.0`, `Last Successful Check: 19 Dec 2026, 09:42:38`, `0` alerts, `0` console/CORS errors; Uvicorn logged 1 `GET /api/health` `200 OK` (`final_step_46.png`) | Pass |
 
-### M2–M8
-*Not started yet. Entries will be added as each milestone is implemented and tested.*
+### M2 — Database Foundation (2026-12-19)
+
+| Check | Command / Verification | Actual Result | Status |
+| --- | --- | --- | --- |
+| M1 Git checkpoint | `git status -sb`, `git log -n 5 --oneline --decorate` | Clean `main...origin/main` at `438a046 feat: add frontend and backend foundation` | Pass |
+| Local PostgreSQL 18 installation | `which psql`, `psql --version`, `pg_isready -h localhost -p 5432` | `/Library/PostgreSQL/18/bin/psql` (`18.4`); server accepting connections on `localhost:5432` | Pass |
+| Live PostgreSQL connectivity & roles | `psycopg.connect` via `backend/.env` | `dev OK: db=upkeep_dev user=upkeep_dev_user pg=18.4 super=False createdb=False createrole=False bypassrls=False`; `test OK: db=upkeep_test user=upkeep_test_user pg=18.4 super=False createdb=False createrole=False bypassrls=False` | Pass |
+| Cross-database role isolation | Attempt `test_user -> upkeep_dev` and `dev_user -> upkeep_test` | Both blocked: `User does not have CONNECT privilege.` | Pass |
+| `backend/.env` secret hygiene | Check key names only + `git check-ignore -v backend/.env` | All 6 keys set; ignored by `.gitignore:2:.env` | Pass |
+| M2 backend dependencies | `pip install -r backend/requirements.txt` | Installed `sqlalchemy-2.1.10`, `psycopg-3.3.10`, `psycopg-binary-3.3.10`, `alembic-1.20.1` | Pass |
+| Alembic migration & drift check (`upkeep_dev`) | `alembic downgrade base && alembic upgrade head && alembic current && alembic check` | `0001_initial_schema (head)`, `No new upgrade operations detected.`, 0 warnings; all 8 tables + `alembic_version` present | Pass |
+| PostgreSQL integration tests (`upkeep_test`) | `cd backend && .venv/bin/pytest -m integration -v` | **`9 passed, 14 deselected, 1 warning in 0.38s`** (includes `upgrade -> downgrade -> upgrade`, isolation, composite FK, JSONB, CHECK fix per `DEC-019`, rollback, cascades) | Pass |
+| Backend unit tests (offline) | `cd backend && .venv/bin/pytest -m "not integration" -v` | **`14 passed, 9 deselected, 1 warning in 0.18s`** (`test_config.py` 5 + `test_health.py` 9) | Pass |
+| Demo seed script idempotency | Executed `database/seed.sql` twice against `upkeep_test`, then cleaned up | `SEED_IDEMPOTENCY_OK: 1` (zero duplicates, zero leftover test rows) | Pass |
+| Frontend regression tests + build + audit | `npm test && npm run build && npm audit && npm audit --omit=dev` | Vitest `4.1.12`: **`8 passed`** (`637ms`); `tsc + vite build`: exit `0` (`736ms`); full & prod `npm audit`: **`0` vulnerabilities** | Pass |
+| Live FastAPI smoke check | `uvicorn` + `curl -i` on `/` and `/api/health` (`Origin: http://localhost:5173`) | Both `200 OK`; `access-control-allow-origin: http://localhost:5173`, no credentials header, expected JSON payloads | Pass |
+
+#### Real Bug Caught by Live PostgreSQL Testing (`DEC-019`)
+- Initial `test_check_constraints_reject_invalid_rows` failed because SQLAlchemy stores Python `None` as JSON literal `'null'::jsonb`, which satisfies SQL `IS NOT NULL`. Fixed with `JSONB(none_as_null=True)` and `jsonb_typeof(response_json) IN ('object', 'array')`, re-migrated both databases, and re-ran all 9 integration tests cleanly (`9 passed`).
+
+### M2 Final Completion & Architecture Corrections (2026-12-19)
+
+| Check | Command / Verification | Actual Result | Status |
+| --- | --- | --- | --- |
+| Alembic incremental migration `0002_dep_identity_history` (`upkeep_dev`) | Offline `--sql` review → `alembic upgrade head && history && current && check` (no downgrade on dev!) | `0002_dep_identity_history (head)`, `No new upgrade operations detected.`, `0` warnings; all 7 FKs verified `ON DELETE RESTRICT` | Pass |
+| Alembic `0002` + rollback safety (`upkeep_test`) | `alembic -x target=test upgrade head && current && check` (plus `0002 -> 0001 -> 0002` inside test fixture) | `0002_dep_identity_history (head)`, `No new upgrade operations detected.` | Pass |
+| Backend unit tests (offline) | `cd backend && .venv/bin/pytest -m "not integration" -v` | **`47 passed, 18 deselected, 1 warning in 0.13s`** (`test_config.py` 10, `test_dependency_service.py` 28, `test_health.py` 9) | Pass |
+| PostgreSQL 18 integration tests (`upkeep_test`) | `cd backend && .venv/bin/pytest -m "integration and not api" -v` | **`11 passed, 54 deselected, 1 warning in 0.38s`** (connectivity, least-privilege, cross-DB isolation, composite FK, canonical uniqueness, raw/processed + `JSONB`, provider uniqueness/CHECKs, `ON DELETE RESTRICT`, rollback, `dependency_summary.sql`) | Pass |
+| API integration tests (`upkeep_test`) | `cd backend && .venv/bin/pytest -m api -v` | **`7 passed, 58 deselected, 1 warning in 0.21s`** (liveness/readiness, register/list/retrieve/pagination, `409` dup/equiv, `422` invalid/extra tenant fields, workspace scoping, prod `403` & unseeded `503`) | Pass |
+| Demo seed script idempotency (`database/seed.sql`) | Executed twice against `upkeep_test` + RESTRICT cleanup; seeded `upkeep_dev` | `SEED_IDEMPOTENCY_AND_RESTRICT_CLEANUP_OK: 1`; `upkeep_dev` seeded with `local-workspace`/`default` + `pillow 9.0.0` | Pass |
+| SQL demonstration (`database/queries/dependency_summary.sql`) | Executed via `test_dependency_summary_sql_demonstration_queries` (4 rows: 2-vuln, clean 0, OSV-failed NULL, never-scanned NULL) | Exact match: `total=4, never_scanned=1, with_known_vulnerabilities=1, osv_clean=1, security_unknown=1` (zero fan-out double-counting) | Pass |
+| Live API verification (Scenarios 1–15) | Uvicorn on `8000` (PG 18) + restart + isolated unreachable-DB Uvicorn on `8001` | All 15 passed: `health` `200`, `ready` `200`, `POST My_Package 1.0.0` `201` (`my-package`/`1`), list/get `200`, dup/equiv `409`, invalid `422`, missing `404`, pagination `200`, restart persistence `200`, isolated DB-down liveness `200` + readiness `503` safe JSON, recovery `200` | Pass |
+| Frontend regression tests + build | `npm --prefix frontend test && npm --prefix frontend run build` | Vitest `4.1.12`: **`8 passed`** (`608ms`); `tsc -b --noEmit && vite build`: exit `0` (`690ms`) | Pass |
+| Frontend security audits | `npm --prefix frontend audit` & `--omit=dev` | **`found 0 vulnerabilities`** (both full and prod) | Pass |
+| Python security audit | `uvx --from pip-audit pip-audit -r backend/requirements.txt` | **0 runtime vulnerabilities**; 1 dev/test-only finding: `pytest 8.4.2` (`PYSEC-2026-1845`, fix `9.0.3` — not blindly force-upgraded in M2) | Info |
+
+### M3–M6 — Data Collection, Processing & Scan Orchestration (2026-12-19)
+
+| Check | Command / Verification | Actual Result | Status |
+| --- | --- | --- | --- |
+| Migration `0003_scan_lock_and_archived` (`upkeep_dev` & `upkeep_test`) | `alembic upgrade head && current && check` (forward-only on dev) | `0003_scan_lock_and_archived (head)`, **`No new upgrade operations detected.`** on both DBs | Pass |
+| Backend unit tests (offline + `MockTransport`) | `cd backend && .venv/bin/pytest -m "not integration" -v` | **`73 passed, 24 deselected, 1 warning in 3.21s`** (`test_config` 10, `test_dependency_service` 28, `test_health` 9, `test_health_evaluator` 4, `test_providers` 22) | Pass |
+| PostgreSQL 18 integration tests (`upkeep_test`) | `cd backend && .venv/bin/pytest -m "integration and not api" -v` | **`11 passed, 86 deselected, 1 warning in 0.41s`** | Pass |
+| API & scan integration tests (`upkeep_test`) | `cd backend && .venv/bin/pytest -m api -v` | **`13 passed, 84 deselected, 1 warning in 4.95s`** (complete, partial, no-GitHub `not_applicable`, failed, overlapping lock `409`, history/pagination/`/latest`/workspace isolation) | Pass |
+| Frontend regression tests + build | `npm --prefix frontend test && npm --prefix frontend run build` | Vitest `4.1.12`: **`8 passed`** (`655ms`); `tsc -b --noEmit && vite build`: exit `0` (`728ms`) | Pass |
+| Frontend security audits | `npm --prefix frontend audit` & `--omit=dev` | **`found 0 vulnerabilities`** (both full and prod) | Pass |
+| Python security audit | `uvx --from pip-audit pip-audit -r backend/requirements.txt` *(from M2; no new packages added beyond already-installed `packaging`)* | **0 runtime vulnerabilities**; 1 dev-only finding: `pytest 8.4.2` (`PYSEC-2026-1845`, fix `9.0.3` — deferred to CI/containerization phase) | Info |
+
+#### Controlled Live Scans Against Real PyPI, OSV.dev & GitHub APIs (`upkeep_dev`)
+
+| Package & Version | Scan Status | Providers (`HTTP`) | PyPI Latest | OSV Vulns | GitHub Repo & Metrics | Health Indicators (`overall`) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `pillow` `9.0.0` | `completed` | PyPI `200`, OSV `200`, GH `200` | `13.0.0` (`2026-10-17`) | **`88`** | `python-pillow/Pillow` (`14,101` ★, `2,729` forks, `108` open issues, `archived=False`, pushed `2026-12-19`) | `vulnerabilities_detected` / `update_available` / `recently_active` (**`needs_attention`**) |
+| `requests` `2.19.0` | `completed` | PyPI `200`, OSV `200`, GH `200` | `2.34.2` (`2026-05-15`) | **`10`** | `psf/requests` (`54,885` ★, `10,626` forks, `264` open issues, `archived=False`, pushed `2026-12-07`) | `vulnerabilities_detected` / `update_available` / `recently_active` (**`needs_attention`**) |
+| `httpx` `0.28.1` | `completed` | PyPI `200`, OSV `200`, GH `200` | `0.29.0` (`2026-11-26`) | **`0`** | `encode/httpx` (`16,046` ★, `1,713` forks, `227` open issues, `archived=False`, pushed `2026-11-26`) | `no_known_vulnerabilities` / `update_available` / `recently_active` (**`monitor`**) |
+| `upkeep-nonexistent-pkg-999999` `1.0.0` | `partial` | PyPI `404` (`failed`), OSV `200`, GH `not_applicable` | `None` | **`0`** | `None` | `no_known_vulnerabilities` / `unknown` / `unknown` (**`incomplete_assessment`**) |
+
+- **Live PostgreSQL persistence (`upkeep_dev`):** `scan_runs=4`, `raw_api_responses=11` (zero fabricated GitHub row for nonexistent pkg), `package_metadata=3`, `vulnerabilities=98`, `repository_health=3`.
+- **Real OSV severity breakdown:** `NULL`: **41**, `HIGH`: **34**, `MODERATE`: **17**, `CRITICAL`: **6** — confirms why unknown severity is preserved as `NULL`.
+- **Restart persistence:** After restarting Uvicorn, `GET /api/dependencies/00000000-0000-4000-8000-000000000100/scans/latest` returned `200` with scan `cca10127-84a4-4cb3-ada6-46d9ff814428` (`88` vulns, latest `13.0.0`, `14101` stars).
+- **Live SQL summary query (`dependency_summary.sql`):** `(4, 0, 2, 2, 0)` (4 total, 0 unscanned, 2 vulnerable, 2 OSV clean, 0 unknown).
+
+#### Real Implementation Mistakes Caught & Fixed (AI Working Log)
+1. **Uncommitted M2 state noted:** `git status` showed M2 changes were not yet committed at the start of M3–M6; flagged transparently without committing/pushing automatically.
+2. **Test fixture conflict with new partial unique index:** `test_provider_uniqueness_and_check_constraints` tried to insert a second `running` scan for the same dependency and was caught immediately by `uq_scan_runs_one_active_per_dependency`; updated test to reuse the active scan from `_seed_scan()`.
+3. **Sandbox outbound TCP vs live server:** Initial Uvicorn process started inside sandbox returned `503` on `/api/health/ready` (unexpectedly double-verifying safe failure handling); restarted with host network access for live PyPI/OSV/GitHub + PostgreSQL scans.
+
+### M7–M8
+*Not started yet. Full frontend integration lands in M7; final deployment/validation in M8.*
 
 ---
 
-## Known Limitations (as of M1 Completion)
+## Known Limitations (as of M3–M6 Completion)
 
-1. No database (PostgreSQL / SQLAlchemy / Alembic) or external provider integrations (PyPI, OSV.dev, GitHub) exist yet — scheduled for M2–M6.
-2. `GET /api/health` reports backend process liveness only (does not validate database or provider health).
-3. Sidebar navigation items `Dependencies`, `Security`, and `Activity` are intentionally disabled (`Soon`) until their milestones.
-4. `fastapi.testclient` prints a `StarletteDeprecationWarning` preferring `httpx2` over `httpx` during `pytest` (`DEC-014`).
-5. `vitest` is on `4.1.12` (0 vulnerabilities); major version `5.x` exists as `latest` and was intentionally not installed to keep the upgrade minimal (`DEC-016`).
-6. No PostgreSQL/Supabase `DATABASE_URL` or optional `GITHUB_TOKEN` has been configured yet (needed starting in M2 / live integration checks).
+1. Frontend UI still shows the M1 foundation dashboard; dependency registration/scan views are scheduled for M7 (TypeScript API contract types added in `frontend/src/types/dependency.ts`).
+2. `POST/GET /api/dependencies` and `/scans` still use the **temporary controlled development workspace** (`403` outside `development`/`test`). No OAuth/RBAC yet.
+3. Unauthenticated GitHub requests are subject to GitHub's rate limit (60 req/hr) unless `GITHUB_TOKEN` is configured locally.
+4. `follow_redirects=False` prevents SSRF but treats legitimate upstream `301`/`302` redirects as `invalid_response`.
+5. OSV severity extracts only explicit `database_specific.severity` strings (`41/98` live advisories preserved as `NULL`).
+6. Non-GitHub upstream hosts (GitLab, Bitbucket) are reported as `not_applicable` (`repository_maintenance="unknown"`).
+7. Scans run synchronously in the FastAPI worker threadpool (~2–3s per scan); no background queue/scheduler yet.
+8. Python dev/test dependency `pytest 8.4.2` advisory `PYSEC-2026-1845` (fix `9.0.3`, dev-only; deferred).
+9. `fastapi.testclient` emits `StarletteDeprecationWarning` (`httpx` vs `httpx2`, `DEC-014`).
+10. M2 changes were still uncommitted in the working tree when M3–M6 began — commit carefully once reviewed.

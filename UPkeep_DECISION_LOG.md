@@ -321,3 +321,321 @@ This log records meaningful architectural, technical, security, database, API, t
   - `npm run typecheck` (`tsc -b --noEmit`) & `npm run build`: exit `0` (`732ms`).
   - Live 3-phase browser verification (`Connected` `09:41:45` → `Disconnected` with stale data cleared → `Connected` restored `09:42:38`), `0` console/CORS errors.
 - **Status:** Final (supersedes `DEC-015`)
+
+
+---
+
+## DEC-017 — Native Local PostgreSQL 18 for Development/Testing and Google Cloud SQL for Production
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M2 — Database foundation (architecture decision update)
+- **Problem or Context:** PostgreSQL 18.4 is already installed natively on the developer's MacBook Air M4. UPkeep is maintained by a single developer, must eventually deploy to Google Cloud, must remain available for at least 14 days during assessment, and should avoid unnecessary development infrastructure overhead or premature cloud costs. This decision supersedes the earlier M0 choice to use Supabase PostgreSQL.
+- **Options Considered:**
+  1. **Supabase PostgreSQL** (managed third-party database during dev).
+  2. **Native local PostgreSQL 18** (`upkeep_dev` and `upkeep_test` with dedicated least-privilege roles).
+  3. **Dockerized local PostgreSQL** (Docker Compose on the MacBook).
+  4. **Immediate Google Cloud SQL provisioning** (use cloud database from M2 onward).
+- **Final Decision:** Option 2 for development and local integration testing, paired with disposable PostgreSQL service containers for future CI (GitHub Actions) and managed **Google Cloud SQL for PostgreSQL 18** (with Dockerized FastAPI on Cloud Run) for future production deployment.
+- **Why the Decision Was Selected:**
+  - Reuses the existing native PostgreSQL 18.4 installation with zero extra RAM/CPU overhead.
+  - Avoids vendor lock-in (no Supabase SDK, Auth, or Data APIs).
+  - Avoids consuming Google Cloud trial credits or creating billable resources prematurely.
+  - Preserves 100% PostgreSQL 18 SQL/JSONB/migration compatibility across local dev, CI, and Cloud SQL production.
+  - Uses standard SQLAlchemy 2.x + Psycopg 3 + Alembic without Cloud SQL-specific connectors or local Docker dependencies.
+- **Alternatives Rejected and Why:**
+  - *Supabase PostgreSQL:* Adds external network latency, pauses/quotas, and unnecessary vendor surface when PostgreSQL 18 is already installed locally.
+  - *Dockerized local PostgreSQL:* Useful for multi-developer reproducibility, but adds unnecessary container overhead on a single developer's MacBook when native PG 18 already exists.
+  - *Immediate Cloud SQL provisioning:* Incurs unnecessary billing and operational setup before application features are ready.
+- **Trade-offs and Limitations:**
+  - Native PostgreSQL requires documented local service startup and role/database creation steps so another developer can reproduce the environment.
+  - Local and production connection mechanisms differ (TCP `localhost:5432` locally vs supported secure Cloud SQL connection mechanism + Secret Manager in Cloud Run).
+  - Cloud SQL introduces future operational costs and connection-pool limits across Cloud Run replicas (addressed via `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, and controlled Alembic migration runs outside replica startup).
+- **Validation Performed:** Local PostgreSQL 18.4 installation and readiness verified (`localhost:5432 - accepting connections`); `sqlalchemy-2.1.10`, `psycopg-3.3.10`, and `alembic-1.20.1` installed; unit tests (`14 passed`) and offline Alembic SQL compilation verified. Live connection tests currently blocked on local password authentication mismatch for `upkeep_dev_user` and `upkeep_test_user`.
+- **Status:** Final (supersedes Supabase PostgreSQL references in M0 docs)
+
+---
+
+## DEC-018 — Eight-Table Relational Schema with `organizations` and `teams` Composite Tenant Boundary
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M2 — Database foundation
+- **Problem or Context:** Dependencies must belong to clean, enforceable tenant ownership boundaries without introducing authentication, user management, or RBAC UI in V1. The initial M2 checkpoint proposed a 6-table schema with a free-form `tenant_id` string; the revised approved design replaces free-form `tenant_id` with normalized `organizations` and `teams` tables.
+- **Options Considered:**
+  1. 6-table schema with a free-form `tenant_id` string column on `dependencies`.
+  2. Full multi-tenant schema including `users`, `memberships`, and `roles` in M2.
+  3. **8-table schema:** `organizations`, `teams`, `dependencies`, `scan_runs`, `raw_api_responses`, `package_metadata`, `vulnerabilities`, and `repository_health` — with a composite FK `dependencies(organization_id, team_id) -> teams(organization_id, id)`.
+- **Final Decision:** Option 3. Implemented in SQLAlchemy 2.x models and Alembic migration `0001_initial_schema` in `database/migrations/versions/`.
+- **Why the Decision Was Selected:**
+  - Enforces **database-level** tenant integrity: the composite foreign key makes it impossible for a dependency to reference a team belonging to a different organization.
+  - Allows different teams/organizations to monitor the same `(ecosystem, package_name, installed_version)` independently while preventing duplicates within the same team.
+  - Keeps raw provider payloads (`raw_api_responses`, enforcing `success=TRUE -> response_json IS NOT NULL`) strictly separated from normalized tables (`package_metadata`, `vulnerabilities`, `repository_health`).
+  - Avoids premature `users`, auth, or RBAC tables that are out of scope for V1.
+  - Uses standard PostgreSQL 18 types only (`UUID` with built-in `gen_random_uuid()`, `TIMESTAMPTZ`, `JSONB`, `CHECK` constraints) — zero PostgreSQL extensions required.
+- **Alternatives Rejected and Why:**
+  - *Free-form `tenant_id`:* Weak referential integrity and requires a larger future data migration when organizations/teams are introduced.
+  - *Full auth/RBAC tables now:* Violates V1 scope restrictions.
+- **Trade-offs and Limitations:** Repositories and future API routes must supply or resolve both `organization_id` and `team_id` when scoping dependencies (using a default local org/team seed in V1 until auth exists). No `Base.metadata.create_all()` is allowed on startup; schema changes run exclusively through Alembic.
+- **Validation Performed:** Offline Alembic PostgreSQL DDL verified (`OFFLINE_SQL_OK`); `alembic downgrade base && alembic upgrade head && alembic check` passed with zero drift on `upkeep_dev`; 14 backend unit tests passed; 9 live PostgreSQL 18 integration tests (`tests/test_database_integration.py`) passed against `upkeep_test`.
+- **Status:** Final
+
+
+---
+
+## DEC-019 — Enforce `JSONB(none_as_null=True)` and `jsonb_typeof` on `raw_api_responses`
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M2 — Database foundation (live integration test fix)
+- **Problem or Context:** When `tests/test_database_integration.py::test_check_constraints_reject_invalid_rows` ran against real PostgreSQL 18.4, inserting `RawApiResponse(success=True, response_json=None)` unexpectedly **succeeded** instead of failing the `success_requires_payload` CHECK constraint. SQLAlchemy's default `JSONB` column persists Python `None` as JSON literal `'null'::jsonb`, which satisfies SQL `IS NOT NULL`.
+- **Options Considered:**
+  1. Rely only on application-layer validation before inserting rows.
+  2. Configure `JSONB(none_as_null=True)` in `RawApiResponse` AND tighten the PostgreSQL CHECK constraint to `(success = TRUE AND response_json IS NOT NULL AND jsonb_typeof(response_json) IN ('object', 'array')) OR (success = FALSE)`.
+- **Final Decision:** Option 2. Updated `backend/app/models/raw_api_response.py` and `database/migrations/versions/0001_initial_schema.py`, then cleanly downgraded/upgraded both `upkeep_dev` and `upkeep_test`. Also added `path_separator = os` in `backend/alembic.ini` to remove Alembic 1.20's deprecation warning.
+- **Why the Decision Was Selected:** Fixes the subtle Python `None` vs JSON `'null'` mismatch at both ORM and database constraint levels so even raw SQL cannot record a "successful" external API call without a real JSON object or array payload. Proves the value of testing against real PostgreSQL rather than SQLite.
+- **Alternatives Rejected and Why:**
+  - *App-only validation:* Does not protect against direct SQL inserts or future callers bypassing the helper.
+- **Trade-offs and Limitations:** Requires raw provider responses to be JSON objects or arrays (which matches PyPI, OSV.dev, and GitHub REST API contracts).
+- **Validation Performed:** `alembic downgrade base && alembic upgrade head && alembic check` reported `No new upgrade operations detected.` with zero Alembic warnings; `pytest -m integration -v` passed **9/9** (including the previously failing CHECK constraint test).
+- **Status:** Final
+
+
+---
+
+## DEC-020 — Canonical PyPI Package Name & PEP 440 Version Identity
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M2 — Final completion and architecture corrections
+- **Problem or Context:** Storing raw user-submitted package names and versions caused equivalent identifiers (e.g., `My_Package`, `my-package`, `my.package`, `1.0`, `1.0.0`) to create duplicate dependency rows within the same team.
+- **Options Considered:**
+  1. Simple `.lower()` string matching.
+  2. Strict PEP 508 name validation + `packaging.utils.canonicalize_name` + `packaging.version.Version` + `packaging.utils.canonicalize_version(..., strip_trailing_zero=True)`, storing **both** original submitted strings (`package_name`, `installed_version`) and canonical identities (`normalized_package_name`, `canonical_version`).
+- **Final Decision:** Option 2. Added `packaging>=24.0,<27.0` explicitly to `backend/requirements.txt` and enforced `UNIQUE(team_id, ecosystem, normalized_package_name, canonical_version)` at the PostgreSQL level.
+- **Why the Decision Was Selected:** Matches official Python packaging standards, rejects invalid/traversal inputs (`../evil`, spaces, non-PEP 440 strings) before storage or future URL construction, preserves original user input for display, and prevents silent duplicates across equivalent names/versions.
+- **Alternatives Rejected and Why:**
+  - *`.lower()` only:* Misses `_`/`.`/`-` equivalence and `1.0` vs `1.0.0` equivalence.
+  - *`canonicalize_name()` alone:* Does not reject spaces, slashes, or invalid characters.
+- **Trade-offs and Limitations:** Canonicalization strips trailing zeros (`9.0.0` → `9`, `1.0.0` → `1`), so UI/API always returns `installed_version` alongside `canonical_version`. Does not yet verify package existence on PyPI (begins in M3).
+- **Validation Performed:** 28 parametrized unit tests in `tests/test_dependency_service.py`, DB uniqueness tests in `tests/test_database_integration.py`, and live HTTP `201`/`409`/`422` verification.
+- **Status:** Final
+
+---
+
+## DEC-021 — Historical Security Data Protection (`ON DELETE RESTRICT`) & Scan-Scoped Provider Ownership
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M2 — Final completion and architecture corrections
+- **Problem or Context:** The initial `0001_initial_schema` used `ON DELETE CASCADE` / `SET NULL` and duplicated `dependency_id` on all four provider tables with nullable `scan_run_id`. Deleting a dependency could silently erase historical vulnerability records, and redundant `dependency_id` risked inconsistent ownership against `scan_runs.dependency_id`.
+- **Options Considered:**
+  1. Keep `CASCADE` deletes and redundant `dependency_id`.
+  2. Switch **all** 7 foreign keys and ORM relationships to `ON DELETE RESTRICT` (`passive_deletes=True`, no `delete-orphan`), remove redundant `dependency_id` from all 4 provider tables, make `scan_run_id NOT NULL` on all 4 provider tables, and enforce per-scan uniqueness (`UNIQUE(scan_run_id)` on `package_metadata` & `repository_health`, `UNIQUE(scan_run_id, advisory_id)` on `vulnerabilities`).
+- **Final Decision:** Option 2. Implemented in migration `0002_dep_identity_history`.
+- **Why the Decision Was Selected:** Guarantees historical security records cannot be accidentally wiped via parent deletion, eliminates contradictory ownership paths (strict chain: `provider record → scan_run → dependency → team → organization`), and prevents duplicate snapshots or advisories within one scan.
+- **Alternatives Rejected and Why:**
+  - *`CASCADE` deletes:* Destroys audit/security history unexpectedly.
+  - *Redundant `dependency_id`:* Introduces denormalized inconsistency risk without demonstrated query need.
+- **Trade-offs and Limitations:** Future dependency removal will require explicit **soft deletion / archival** (e.g., `archived_at TIMESTAMPTZ`) rather than hard deletes. Raw provider records are protected from cascading deletion, **not** yet write-once/immutable at the PostgreSQL trigger/role level (do not claim immutability until enforced).
+- **Validation Performed:** Verified via live `pg_constraint` inspection (all 7 FKs `ON DELETE RESTRICT`), `test_historical_data_protection_restricts_deletes`, `test_provider_uniqueness_and_check_constraints`, and `test_postgres_connectivity_and_schema_tables`.
+- **Status:** Final
+
+---
+
+## DEC-022 — Direct `organization_id` + Composite Foreign Key on `dependencies`
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M2 — Final completion and architecture corrections
+- **Problem or Context:** Evaluated whether `dependencies` should store only `team_id` (deriving `organization_id` via `teams`) or retain both `organization_id` and `team_id` with a composite foreign key.
+- **Options Considered:**
+  1. Team-only ownership (`dependencies.team_id -> teams.id`).
+  2. Retain `organization_id` directly on `dependencies` with composite FK `(organization_id, team_id) -> teams(organization_id, id)`.
+- **Final Decision:** Option 2 (retained from `DEC-018`, with `ON DELETE RESTRICT`).
+- **Why the Decision Was Selected:** Enables fast organization-wide queries (future org dashboards, usage summaries, and RLS/filtering) without joining `teams`, while the composite FK backed by `UNIQUE(organization_id, id)` on `teams` prevents any cross-organization team mismatch at the database level.
+- **Alternatives Rejected and Why:**
+  - *Team-only:* Requires an extra join for every org-scoped query and makes future org-level partitioning/RLS slightly harder.
+- **Trade-offs and Limitations:** Costs one extra indexed UUID column per dependency row (`organization_id`). **Important:** Relational constraints ensure structural integrity only — they do **not** replace authentication, membership checks, or RBAC (planned after V1).
+- **Validation Performed:** Verified by `test_composite_fk_blocks_cross_organization_team_reference`.
+- **Status:** Final
+
+---
+
+## DEC-023 — Strict Test Database Safety Guard & Runtime Connection Verification
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M2 — Final completion and architecture corrections
+- **Problem or Context:** Checking only `db_name.endswith("_test")` is insufficient to guard against accidentally running destructive Alembic downgrades or test cleanups against an unintended database, host, port, or superuser role.
+- **Options Considered:**
+  1. Suffix check (`*_test`).
+  2. Strict parsed-target guard requiring explicit `TEST_DATABASE_URL`, local host (`localhost`/`127.0.0.1`/`::1`), port `5432`, exact DB name `upkeep_test`, exact role `upkeep_test_user`, distinct canonical target from `DATABASE_URL`, **plus** runtime `SELECT current_database(), current_user` verification (`verify_connected_test_database`) before destructive operations.
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Eliminates accidental targeting of `upkeep_dev`, unrelated `*_test` DBs, remote DBs, or superuser roles.
+- **Alternatives Rejected and Why:**
+  - *Suffix-only check:* Too permissive; could match an unrelated or remote database ending in `_test`.
+- **Trade-offs and Limitations:** Future GitHub Actions CI will require an explicit, narrowly scoped CI configuration path (e.g., dedicated CI flag verifying ephemeral runner DB) without weakening local defaults.
+- **Validation Performed:** 9 unit tests in `tests/test_config.py` covering missing URL, dev DB, unexpected `*_test`, host, port, role, matching target, and mismatched runtime identity.
+- **Status:** Final
+
+---
+
+## DEC-024 — Incremental Alembic Migration Discipline & SQLAlchemy 2.x `autobegin` Fix
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M2 — Final completion and architecture corrections
+- **Problem or Context:** `0001_initial_schema` had already been applied to `upkeep_dev`. Rewriting `0001` or downgrading `upkeep_dev` violates production migration discipline. Additionally, running `0002` exposed two real-world lessons: (1) Alembic's `alembic_version.version_num` defaults to `VARCHAR(32)` (requiring short revision ID `0002_dep_identity_history`), and (2) calling `connection.execute()` inside `env.py` on the same connection used by `context.begin_transaction()` triggers SQLAlchemy 2.x `autobegin`, silently rolling back Alembic's migration when the connection closes.
+- **Options Considered:**
+  1. Edit `0001_initial_schema.py` in place and downgrade `upkeep_dev`.
+  2. Preserve `0001_initial_schema.py` untouched, add incremental migration `0002_dep_identity_history` (`0002_dependency_identity_and_history_constraints.py`) with preflight checks (no silent deletion of conflicts/orphans), review offline SQL before applying, run `upgrade head` only on `upkeep_dev`, and run `verify_connected_test_database` on a **separate** read-only connection in `env.py`.
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Matches real production migration practice and fixes a subtle SQLAlchemy 2.x transaction-wrapping bug. Also records the earlier M2 `upkeep_dev` downgrade/re-upgrade (done prior to this policy) as a lesson: future dev/prod DBs must only move forward via incremental migrations.
+- **Alternatives Rejected and Why:**
+  - *Rewriting applied migrations:* Breaks migration history integrity across environments.
+- **Trade-offs and Limitations:** Requires adding new migration files for schema changes rather than editing prior ones.
+- **Validation Performed:** Offline SQL reviewed prior to execution; `alembic upgrade head`, `current`, and `check` reported `0002_dep_identity_history (head)` and `No new upgrade operations detected.` on both `upkeep_dev` and `upkeep_test`. Destructive `0002 -> 0001 -> 0002` executed exclusively on verified `upkeep_test`.
+- **Status:** Final
+
+---
+
+## DEC-025 — Separate Liveness (`GET /api/health`) and Readiness (`GET /api/health/ready`)
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M2 — Final completion and architecture corrections
+- **Problem or Context:** Container orchestrators (like future Cloud Run) need to distinguish "is the FastAPI process alive?" from "can it currently reach PostgreSQL?" without restarting healthy processes during transient DB blips or leaking DB internals on failure.
+- **Options Considered:**
+  1. Check PostgreSQL inside `GET /api/health`.
+  2. Keep `GET /api/health` database-independent (liveness) and add `GET /api/health/ready` executing `SELECT 1` with bounded connection/pool timeouts, returning `200` `{"status":"ready","database":"connected"}` or `503` `{"status":"not_ready","database":"unavailable"}`.
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Prevents cascading restarts on DB outages, avoids leaking credentials/SQL errors/tracebacks, and aligns with Cloud Run startup/readiness probe best practices.
+- **Alternatives Rejected and Why:**
+  - *Combined check:* Conflates process crashes with database unavailability and breaks M1 liveness semantics.
+- **Trade-offs and Limitations:** `SELECT 1` verifies connectivity only (not schema revision or write capacity).
+- **Validation Performed:** Tested via `test_liveness_stays_200_even_when_readiness_fails`, `test_readiness_returns_200_against_real_postgres`, and live isolated FastAPI instance on port `8001` with unreachable DB (liveness `200`, readiness `503` with safe JSON) vs port `8000` (readiness `200`).
+- **Status:** Final
+
+---
+
+## DEC-026 — Controlled Dev Workspace & Dependency Registration/Retrieval APIs
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M2 — Final completion and architecture corrections
+- **Problem or Context:** V1 needs working `POST /api/dependencies`, `GET /api/dependencies`, and `GET /api/dependencies/{dependency_id}` endpoints before authentication/RBAC exist, without accepting untrusted `organization_id`/`team_id` overrides or risking accidental exposure in production.
+- **Options Considered:**
+  1. Accept `organization_id`/`team_id` in the request body.
+  2. Use a hardcoded global default tenant active in all environments.
+  3. Resolve a configured dev/test org+team (`DEV_WORKSPACE_ORG_SLUG`/`DEV_WORKSPACE_TEAM_SLUG`), **fail closed (`403`)** whenever `APP_ENV` is not `development` or `test`, return `503` if unseeded, forbid extra request fields (`extra="forbid"`), rely on PostgreSQL `UNIQUE` (`IntegrityError` → `409`) for race-safe deduplication, and bound pagination (`limit` 1..100, `offset` >= 0) with deterministic ordering.
+- **Final Decision:** Option 3. Cleanly layered across `schemas/dependency.py`, `services/dependency_service.py`, `repositories/dependency_repository.py`, and `api/routes/dependencies.py`.
+- **Why the Decision Was Selected:** Prevents privilege/tenant spoofing, fails closed outside local dev/test, handles concurrent duplicate registrations safely via DB constraints, and avoids update/delete/scan scope creep in M2.
+- **Alternatives Rejected and Why:**
+  - *Caller-supplied tenant IDs:* Unsafe even in development prototypes.
+  - *Global default tenant active in production:* Risks unauthenticated production data exposure.
+- **Trade-offs and Limitations:** This is strictly a **temporary V1 development mechanism** — NOT production authentication or tenant isolation.
+- **Validation Performed:** 7 API integration tests (`tests/test_api_integration.py`) + all 15 live HTTP verification scenarios against `upkeep_dev` including restart persistence.
+- **Status:** Final
+
+
+---
+
+## DEC-027 — Isolated Provider Clients with Bounded `httpx`, Retries, and SSRF Protections
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M3–M6 — Dependency intelligence and scan orchestration
+- **Problem or Context:** UPkeep integrates three independent external APIs (`PyPI`, `OSV.dev`, `GitHub`) whose availability, rate limits, response sizes, and metadata trustworthiness vary. Untrusted PyPI URLs must never become SSRF vectors.
+- **Options Considered:**
+  1. Direct inline `requests.get()` calls inside route handlers.
+  2. Isolated provider modules (`base.py`, `pypi_provider.py`, `osv_provider.py`, `github_provider.py`) sharing a bounded `httpx.Client` (`timeout`, `follow_redirects=False`, streaming `max_response_bytes`, bounded exponential retries on `TimeoutException`/`ConnectError`/`429`/`502`/`503`/`504`, `sanitize_error_message` token redaction).
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Keeps provider logic testable offline via `httpx.MockTransport`, prevents memory exhaustion from oversized payloads, avoids leaking `GITHUB_TOKEN` in errors/raw JSON, and eliminates redirect/SSRF risks by disabling redirects and calling only fixed hosts (`pypi.org`, `api.osv.dev`, `api.github.com`).
+- **Alternatives Rejected and Why:**
+  - *Following redirects or arbitrary PyPI URLs:* Enables SSRF and untrusted host hopping.
+  - *Retrying `404`/`403` rate limits:* Wastes quota and slows scan responses.
+- **Trade-offs and Limitations:** If an upstream legitimately moves a package behind a `301`/`302` redirect, UPkeep reports `invalid_response` rather than following redirects (explicit security trade-off).
+- **Validation Performed:** 23 provider unit tests in `tests/test_providers.py` (including redirects, size limits, rate limits, invalid/unsafe GitHub URLs, and token redaction) + live PyPI/OSV/GitHub scans.
+- **Status:** Final
+
+---
+
+## DEC-028 — Honest OSV Severity Extraction (Preserve Unknown as `NULL`)
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M3–M6 — Dependency intelligence and scan orchestration
+- **Problem or Context:** OSV.dev advisories inconsistently populate severity fields; some carry `database_specific.severity` strings, some carry raw CVSS vectors, and many omit severity entirely.
+- **Options Considered:**
+  1. Compute/invent heuristic severity labels from CVSS vectors or default missing values to `MEDIUM`.
+  2. Extract only explicit `database_specific.severity` strings (uppercased) and store `NULL` whenever absent.
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Guarantees zero fabricated security ratings and faithfully represents upstream advisory metadata.
+- **Alternatives Rejected and Why:**
+  - *Inventing defaults:* Misleading and unsafe for security prioritization.
+- **Trade-offs and Limitations:** Advisories with only a CVSS vector display `NULL` severity until a documented CVSS parser is explicitly approved in a future version. In live verification (`pillow 9.0.0` + `requests 2.19.0`), **41 of 98 real advisories** had `NULL` severity (`HIGH`: 34, `MODERATE`: 17, `CRITICAL`: 6).
+- **Validation Performed:** Unit tested in `test_osv_fetch_with_vulnerabilities_preserves_unknown_severity_and_dedupes` and observed live against OSV.dev.
+- **Status:** Final
+
+---
+
+## DEC-029 — Strict GitHub Repository URL Validation & Fixed API Host
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M3–M6 — Dependency intelligence and scan orchestration
+- **Problem or Context:** PyPI `project_urls` and `home_page` are user-controlled package metadata that can point to non-GitHub hosts, sponsor links, malformed URLs, or malicious hosts.
+- **Options Considered:**
+  1. Regex substring search for `github.com/` and fetch the URL directly.
+  2. Parse with `urlsplit`, restrict to `http`/`https`, hostname in `{github.com, www.github.com}`, forbid userinfo and custom ports, block traversal/reserved GitHub paths, validate `owner`/`repo` against `^[A-Za-z0-9_.-]+$`, strip `.git`, and always request fixed `https://api.github.com/repos/{owner}/{repo}`.
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Eliminates SSRF, enforces canonical GitHub repository discovery, and cleanly treats packages without a valid GitHub repo as `not_applicable` rather than a failure or proof of abandonment.
+- **Alternatives Rejected and Why:**
+  - *Substring search:* Bypassable by `https://github.com@evil.example/a/b`.
+- **Trade-offs and Limitations:** Repositories hosted on GitLab/Bitbucket/Codeberg report `not_applicable` (`repository_maintenance = "unknown"`) in V1.
+- **Validation Performed:** 10 parametrized test cases in `test_parse_github_owner_repo_validates_strictly` + `test_github_fetch_invalid_url_returns_not_applicable_without_http_call`.
+- **Status:** Final
+
+---
+
+## DEC-030 — Synchronous Threadpool Orchestration with Short Two-Phase Transactions & DB Scan Lock
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M3–M6 — Dependency intelligence and scan orchestration
+- **Problem or Context:** Scan orchestration combines PostgreSQL writes with 3 external HTTP calls and must neither block FastAPI's event loop, hold DB connections open during network I/O, leave scans stuck `running`, nor permit overlapping scans for the same dependency.
+- **Options Considered:**
+  1. Introduce Celery/Redis background job queue.
+  2. Hold a single DB transaction open across all HTTP calls inside an `async def` route.
+  3. Synchronous `def` route (runs in Starlette's worker threadpool automatically) using **two short DB transactions** around the HTTP phase: `TX 1` inserts `scan_run(status='running')` guarded by PostgreSQL partial unique index `uq_scan_runs_one_active_per_dependency` (`status IN ('pending', 'running')`), HTTP phase runs with zero open DB transaction, `TX 2` persists raw + normalized records + finalized status, plus a fallback `try/except` marking `failed` on unexpected errors.
+- **Final Decision:** Option 3. Added via incremental migration `0003_scan_lock_and_archived` (along with nullable `repository_health.archived`).
+- **Why the Decision Was Selected:** Fits V1's single-developer architecture (no Redis/Celery), never blocks the event loop, never exhausts DB connection pools during slow external API calls, and guarantees DB-safe concurrency control across workers.
+- **Alternatives Rejected and Why:**
+  - *Celery/Redis:* Explicit V1 non-goal.
+  - *Long-lived DB transaction during HTTP:* Starves Cloud SQL connection pools under slow upstream responses.
+- **Trade-offs and Limitations:** `POST /scans` waits for the 3 providers (observed ~2–3s per live scan); future scheduled/bulk scans can reuse `execute_dependency_scan()` inside a worker or Cloud Scheduler target.
+- **Validation Performed:** `test_overlapping_scan_is_blocked_by_partial_unique_index`, complete/partial/failed scan integration tests, `alembic check` zero drift on `upkeep_dev` and `upkeep_test`, and 4 live scans.
+- **Status:** Final
+
+---
+
+## DEC-031 — Explainable Dimension-Level Health Indicators (No Arbitrary Score)
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M3–M6 — Dependency intelligence and scan orchestration
+- **Problem or Context:** Health assessments must clearly communicate security, freshness, and maintenance without hiding unknown results or inventing an arbitrary weighted score.
+- **Options Considered:**
+  1. Single opaque 0–100 weighted numeric score.
+  2. Three explicit dimensions (`security`, `version_freshness` via PEP 440, `repository_maintenance` with configurable `REPO_INACTIVITY_THRESHOLD_DAYS=365`) plus a transparent heuristic `overall_indicator` (`needs_attention` > `incomplete_assessment` > `monitor` > `healthy`).
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Directly honors partial-failure honesty (failed OSV yields `security="unknown"`, `vulnerability_count=None`, `overall_indicator="incomplete_assessment"` — never `0` vulnerabilities!), prevents string-comparison bugs (`9.0.0` < `10.0.0`), and ensures vulnerabilities always override healthy freshness/maintenance.
+- **Alternatives Rejected and Why:**
+  - *Opaque numeric score:* Masks missing provider data behind misleading averages.
+- **Trade-offs and Limitations:** The `365`-day inactivity threshold is a configurable heuristic, not proof that a stable library is abandoned or insecure.
+- **Validation Performed:** Unit tests in `tests/test_health_evaluator.py` + live scan evaluations for `pillow 9.0.0`, `requests 2.19.0`, `httpx 0.28.1`, and nonexistent package.
+- **Status:** Final
+
+---
+
+## DEC-032 — Sanitized Scan API Responses & Route Ordering (`/latest` Before `/{scan_id}`)
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M3–M6 — Dependency intelligence and scan orchestration
+- **Problem or Context:** Scan endpoints must serve everything the upcoming M7 frontend needs without exposing raw multi-megabyte provider JSON blobs, tokens, or cross-workspace data.
+- **Options Considered:**
+  1. Include full `raw_api_responses.response_json` in every scan API response.
+  2. Return structured `ScanDetailResponse` containing sanitized `provider_statuses`, normalized `metadata`, `vulnerabilities`, `repository_health` (including `archived`), and `health_indicators`, while keeping raw JSONB strictly in PostgreSQL. Register `/latest` **before** `/{scan_id}`.
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Protects payload size and internal provider fields, ensures `"latest"` is never misinterpreted as a UUID (`422`), and keeps every endpoint scoped to the controlled dev workspace (`404` for other workspaces, `403` outside `development`/`test`).
+- **Alternatives Rejected and Why:**
+  - *Returning raw JSONB publicly:* Bloats responses and risks exposing unexpected upstream fields.
+- **Trade-offs and Limitations:** Raw JSONB debugging currently requires direct PostgreSQL inspection.
+- **Validation Performed:** `test_scan_api_routes_history_latest_and_workspace_isolation` + live HTTP verification + `frontend/src/types/dependency.ts` contract types added.
+- **Status:** Final
