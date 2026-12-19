@@ -9,7 +9,14 @@ class ProviderStatusResponse(BaseModel):
     """Sanitized status for a single provider within a scan (no raw payload exposed)."""
 
     provider: Literal["pypi", "osv", "github"]
-    status: Literal["success", "failed", "not_applicable", "unavailable"]
+    status: Literal[
+        "success",
+        "failed",
+        "rate_limited",
+        "not_found",
+        "not_applicable",
+        "unavailable",
+    ]
     http_status_code: int | None = None
     error_message: str | None = None
     fetched_at: datetime | None = None

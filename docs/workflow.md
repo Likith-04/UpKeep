@@ -2,7 +2,15 @@
 
 This document tracks the **actual** end-to-end dependency monitoring workflow for V1. It will be updated as each milestone is implemented and verified.
 
-> **Status at M3–M6 Completion:** The complete backend dependency intelligence engine is **implemented and verified** against live PyPI, OSV.dev, GitHub, and PostgreSQL 18.4 (`0003_scan_lock_and_archived`). Frontend dashboard integration lands in `M7`.
+> **Status at M7 Completion:** The full React + TypeScript dashboard (`Overview`, `Dependencies`, `Dependency Details`, `Security`, `Activity`, `Settings`) is connected end-to-end to FastAPI, PostgreSQL 18.4, PyPI, OSV.dev, and GitHub, including corrected unknown-security semantics when PyPI cannot confirm package existence (`DEC-035`).
+
+- **Nonexistent package safety rule:** If PyPI fails (`404`/error) and OSV returns `0` advisories, `security` is reported as **`unknown`** (`vulnerability_count = NULL`, `overall_indicator = "incomplete_assessment"`) — never `no_known_vulnerabilities`.
+
+## Additional M7 Workspace Endpoints
+- `GET /api/workspace/summary` — single batched server-side aggregation + 5 recent scans (`DEC-034`)
+- `GET /api/workspace/security` — paginated latest-scan-only findings (supports `severity=UNKNOWN`)
+- `GET /api/workspace/activity` — paginated scan timeline with durations & provider outcomes
+- `GET /api/dependencies` — enriched with batched `latest_scan` summary + `search` / `status` filters
 
 ### Scan Status Transition Rules
 - `running` (claimed atomically in TX 1; blocked by partial unique index if already active)

@@ -6,7 +6,7 @@ UPkeep V1 uses a straightforward **two-tier architecture** designed to stay main
 
 ## Implemented Architecture (as of M2 Final Completion)
 
-- **Frontend (`frontend/`):** React 19 + TypeScript + Vite 6 + Tailwind CSS v4 (connected to `GET /api/health`).
+- **Frontend (`frontend/`):** React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + `react-router-dom` v7 (`Overview`, `Dependencies`, `Dependency Details`, `Security`, `Activity`, `Settings`). Uses a typed `fetch` client (`services/api.ts`) with separate normal (`8s`) and scan (`45s`) timeouts, `useApiResource` hook (`AbortController`), accessible icon+label `StatusBadge` components, and `safeExternalUrl` link validation.
 - **Backend (`backend/`):** FastAPI + Pydantic v2 + `pydantic-settings` + SQLAlchemy 2.x + Psycopg 3 + Alembic + `packaging`.
 - **Database (Local Dev & Test):** Native **PostgreSQL 18.4** with two isolated databases (`upkeep_dev`, `upkeep_test`) and dedicated least-privilege roles (`upkeep_dev_user`, `upkeep_test_user`). `PUBLIC` access is revoked on both databases.
 - **External providers (`PyPI`, `OSV.dev`, `GitHub`):** **Implemented in `backend/app/services/providers/`** using bounded synchronous `httpx.Client` (`follow_redirects=False`, streaming size cap, safe retries, fixed hosts, token redaction).

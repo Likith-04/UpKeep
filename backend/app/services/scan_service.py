@@ -84,6 +84,18 @@ def determine_scan_status(
     return "partial", sanitize_error_message("; ".join(errors) or "One or more providers failed.")
 
 
+def _classify_persisted_provider_status(row: RawApiResponse) -> str:
+    if row.success:
+        return "success"
+    if row.status_code == 429:
+        return "rate_limited"
+    if row.provider == "github" and row.status_code == 403 and "rate limit" in (row.error_message or "").lower():
+        return "rate_limited"
+    if row.status_code == 404:
+        return "not_found"
+    return "failed"
+
+
 def _build_provider_status_map(
     raw_rows: list[RawApiResponse],
     scan_status: str,
@@ -98,7 +110,7 @@ def _build_provider_status_map(
             statuses.append(
                 ProviderStatusResponse(
                     provider=provider,
-                    status="success" if row.success else "failed",
+                    status=_classify_persisted_provider_status(row),  # type: ignore[arg-type]
                     http_status_code=row.status_code,
                     error_message=row.error_message,
                     fetched_at=row.fetched_at,
@@ -139,6 +151,8 @@ def _build_scan_detail_response(
 ) -> ScanDetailResponse:
     osv_row = next((r for r in raw_rows if r.provider == "osv"), None)
     osv_succeeded = bool(osv_row and osv_row.success)
+    pypi_row = next((r for r in raw_rows if r.provider == "pypi"), None)
+    pypi_succeeded = bool(pypi_row and pypi_row.success)
 
     indicators = evaluate_dependency_health(
         installed_version=dependency.installed_version,
@@ -148,6 +162,7 @@ def _build_scan_detail_response(
         github_available=repo_health is not None,
         archived=repo_health.archived if repo_health else None,
         last_pushed_at=repo_health.last_pushed_at if repo_health else None,
+        pypi_succeeded=pypi_succeeded,
     )
 
     return ScanDetailResponse(

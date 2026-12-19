@@ -88,3 +88,35 @@ def test_health_maintenance_archived_inactive_and_unknown() -> None:
     )
     assert healthy.repository_maintenance == "recently_active"
     assert healthy.overall_indicator == "healthy"
+
+
+def test_empty_osv_when_pypi_failed_is_unknown_not_clean() -> None:
+    result = evaluate_dependency_health(
+        installed_version="1.0.0",
+        osv_succeeded=True,
+        vulnerability_count=0,
+        latest_version=None,
+        github_available=False,
+        archived=None,
+        last_pushed_at=None,
+        pypi_succeeded=False,
+    )
+    assert result.security == "unknown"
+    assert result.vulnerability_count is None
+    assert result.overall_indicator == "incomplete_assessment"
+
+
+def test_real_vulnerabilities_still_reported_even_if_pypi_failed() -> None:
+    result = evaluate_dependency_health(
+        installed_version="9.0.0",
+        osv_succeeded=True,
+        vulnerability_count=3,
+        latest_version=None,
+        github_available=False,
+        archived=None,
+        last_pushed_at=None,
+        pypi_succeeded=False,
+    )
+    assert result.security == "vulnerabilities_detected"
+    assert result.vulnerability_count == 3
+    assert result.overall_indicator == "needs_attention"

@@ -28,11 +28,15 @@ def evaluate_security(
     *,
     osv_succeeded: bool,
     vulnerability_count: int,
+    pypi_succeeded: bool = True,
 ) -> tuple[SecurityStatus, int | None]:
     if not osv_succeeded:
         return "unknown", None
     if vulnerability_count > 0:
         return "vulnerabilities_detected", vulnerability_count
+    # An empty OSV response cannot confirm safety when package existence was not established by PyPI.
+    if not pypi_succeeded:
+        return "unknown", None
     return "no_known_vulnerabilities", 0
 
 
@@ -94,6 +98,7 @@ def evaluate_dependency_health(
     github_available: bool,
     archived: bool | None,
     last_pushed_at: datetime | None,
+    pypi_succeeded: bool = True,
     inactivity_threshold_days: int | None = None,
     now: datetime | None = None,
 ) -> HealthIndicators:
@@ -107,6 +112,7 @@ def evaluate_dependency_health(
     security, safe_vuln_count = evaluate_security(
         osv_succeeded=osv_succeeded,
         vulnerability_count=vulnerability_count,
+        pypi_succeeded=pypi_succeeded,
     )
     freshness = evaluate_version_freshness(
         installed_version=installed_version,

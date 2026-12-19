@@ -1,32 +1,29 @@
 import { useCallback, useEffect, useState } from 'react'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AppLayout } from './components/layout/AppLayout'
-import { Dashboard } from './pages/Dashboard'
+import { ActivityPage } from './pages/ActivityPage'
+import { DependenciesPage } from './pages/DependenciesPage'
+import { DependencyDetailPage } from './pages/DependencyDetailPage'
+import { OverviewPage } from './pages/OverviewPage'
+import { SecurityPage } from './pages/SecurityPage'
+import { SettingsPage } from './pages/SettingsPage'
 import { fetchBackendHealth } from './services/api'
 import type { ConnectionState, HealthResponse } from './types/health'
 
-export default function App() {
+export function AppContent() {
   const [connectionState, setConnectionState] = useState<ConnectionState>('loading')
   const [health, setHealth] = useState<HealthResponse | null>(null)
-  const [errorMessage, setErrorMessage] = useState<string | null>(null)
-  const [lastCheckedAt, setLastCheckedAt] = useState<Date | null>(null)
+  const [workspaceLabel, setWorkspaceLabel] = useState('Local Workspace / Default')
 
   const checkHealth = useCallback(async () => {
     setConnectionState('loading')
-    setErrorMessage(null)
-
     try {
       const response = await fetchBackendHealth()
       setHealth(response)
       setConnectionState('connected')
-      setLastCheckedAt(new Date())
-    } catch (error) {
+    } catch {
       setHealth(null)
       setConnectionState('disconnected')
-      setErrorMessage(
-        error instanceof Error
-          ? error.message
-          : 'An unexpected error occurred while contacting the backend.',
-      )
     }
   }, [])
 
@@ -35,14 +32,37 @@ export default function App() {
   }, [checkHealth])
 
   return (
-    <AppLayout connectionState={connectionState}>
-      <Dashboard
-        connectionState={connectionState}
-        health={health}
-        errorMessage={errorMessage}
-        lastCheckedAt={lastCheckedAt}
-        onRetry={() => void checkHealth()}
-      />
+    <AppLayout
+      connectionState={connectionState}
+      onRetryConnection={() => void checkHealth()}
+      workspaceLabel={workspaceLabel}
+    >
+      <Routes>
+        <Route
+          path="/"
+          element={<OverviewPage onWorkspaceLabel={setWorkspaceLabel} />}
+        />
+        <Route path="/dependencies" element={<DependenciesPage />} />
+        <Route
+          path="/dependencies/:dependencyId"
+          element={<DependencyDetailPage />}
+        />
+        <Route path="/security" element={<SecurityPage />} />
+        <Route path="/activity" element={<ActivityPage />} />
+        <Route
+          path="/settings"
+          element={<SettingsPage connectionState={connectionState} health={health} />}
+        />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
     </AppLayout>
+  )
+}
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <AppContent />
+    </BrowserRouter>
   )
 }

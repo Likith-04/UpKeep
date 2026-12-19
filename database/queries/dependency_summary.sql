@@ -68,11 +68,14 @@ SELECT
     pm.latest_version,
     rh.stars                                AS github_stars,
     rh.last_pushed_at                       AS github_last_pushed_at,
+    pypi_raw.success                        AS pypi_lookup_succeeded,
     osv_raw.success                         AS osv_lookup_succeeded,
     CASE
         WHEN ls.id IS NULL THEN NULL
         WHEN osv_raw.success IS DISTINCT FROM TRUE THEN NULL
-        ELSE COALESCE(vc.vuln_count, 0)
+        WHEN COALESCE(vc.vuln_count, 0) > 0 THEN vc.vuln_count
+        WHEN pypi_raw.success IS DISTINCT FROM TRUE THEN NULL
+        ELSE 0
     END                                     AS known_vulnerability_count
 FROM dependencies AS d
 INNER JOIN teams AS t
@@ -91,6 +94,9 @@ LEFT JOIN package_metadata AS pm
     ON pm.scan_run_id = ls.id
 LEFT JOIN repository_health AS rh
     ON rh.scan_run_id = ls.id
+LEFT JOIN raw_api_responses AS pypi_raw
+    ON pypi_raw.scan_run_id = ls.id
+   AND pypi_raw.provider = 'pypi'
 LEFT JOIN raw_api_responses AS osv_raw
     ON osv_raw.scan_run_id = ls.id
    AND osv_raw.provider = 'osv'
@@ -133,9 +139,13 @@ scan_security AS (
     SELECT
         l.dependency_id,
         l.scan_run_id,
+        pypi_raw.success AS pypi_succeeded,
         osv_raw.success AS osv_succeeded,
         COALESCE(vc.vuln_count, 0) AS vuln_count
     FROM latest_scans AS l
+    LEFT JOIN raw_api_responses AS pypi_raw
+        ON pypi_raw.scan_run_id = l.scan_run_id
+       AND pypi_raw.provider = 'pypi'
     LEFT JOIN raw_api_responses AS osv_raw
         ON osv_raw.scan_run_id = l.scan_run_id
        AND osv_raw.provider = 'osv'
@@ -150,6 +160,12 @@ SELECT
     COUNT(*)::INTEGER AS total_dependencies,
     COUNT(*) FILTER (WHERE scan_run_id IS NULL)::INTEGER AS never_scanned,
     COUNT(*) FILTER (WHERE osv_succeeded IS TRUE AND vuln_count > 0)::INTEGER AS with_known_vulnerabilities,
-    COUNT(*) FILTER (WHERE osv_succeeded IS TRUE AND vuln_count = 0)::INTEGER AS osv_clean,
-    COUNT(*) FILTER (WHERE scan_run_id IS NOT NULL AND osv_succeeded IS DISTINCT FROM TRUE)::INTEGER AS security_unknown
+    COUNT(*) FILTER (WHERE pypi_succeeded IS TRUE AND osv_succeeded IS TRUE AND vuln_count = 0)::INTEGER AS osv_clean,
+    COUNT(*) FILTER (
+        WHERE scan_run_id IS NOT NULL
+          AND (
+              osv_succeeded IS DISTINCT FROM TRUE
+              OR (vuln_count = 0 AND pypi_succeeded IS DISTINCT FROM TRUE)
+          )
+    )::INTEGER AS security_unknown
 FROM scan_security;

@@ -492,12 +492,13 @@ def test_dependency_summary_sql_demonstration_queries(db_session: Session) -> No
     store_vulnerability(db_session, scan_run_id=s_vuln.id, advisory_id="GHSA-1")
     store_vulnerability(db_session, scan_run_id=s_vuln.id, advisory_id="GHSA-2")
 
-    # Dep 2: scanned, OSV succeeded with 0 vulnerabilities (clean)
+    # Dep 2: scanned, PyPI + OSV succeeded with 0 vulnerabilities (clean)
     d_clean = create_dependency(
         db_session, organization_id=org.id, team_id=team.id,
         package_name="httpx", normalized_package_name="httpx", installed_version="0.28.0", canonical_version="0.28",
     )
     s_clean = create_scan_run(db_session, dependency_id=d_clean.id, status="completed")
+    record_raw_api_response(db_session, scan_run_id=s_clean.id, provider="pypi", success=True, status_code=200, response_json={"info": {"version": "0.28.0"}})
     record_raw_api_response(db_session, scan_run_id=s_clean.id, provider="osv", success=True, status_code=200, response_json={"vulns": []})
 
     # Dep 3: scanned, OSV FAILED -> must show NULL (NOT 0!)

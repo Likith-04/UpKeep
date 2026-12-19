@@ -639,3 +639,95 @@ This log records meaningful architectural, technical, security, database, API, t
 - **Trade-offs and Limitations:** Raw JSONB debugging currently requires direct PostgreSQL inspection.
 - **Validation Performed:** `test_scan_api_routes_history_latest_and_workspace_isolation` + live HTTP verification + `frontend/src/types/dependency.ts` contract types added.
 - **Status:** Final
+
+
+---
+
+## DEC-033 — Frontend Routing (`react-router-dom`) and Lightweight State Management
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M7 — Complete frontend integration
+- **Problem or Context:** Moving from the M1 single-page foundation to 6 real routes (`Overview`, `Dependencies`, `Dependency Details`, `Security`, `Activity`, `Settings`) requires clean client-side navigation, deep-linkable URLs (including `?scan=<id>` and `?status=...`), and request cancellation without adding heavy state frameworks.
+- **Options Considered:**
+  1. Manual hash/state switching inside `App.tsx`.
+  2. `react-router-dom` (`^7.6.0`) + small custom `useApiResource` hook (`AbortController` cancellation) and local React state.
+  3. Add Redux Toolkit or TanStack Query.
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** `react-router-dom` adds only 4 packages with **`0` npm audit vulnerabilities**, enables shareable filtered URLs and clean historical scan deep links, and pairs cleanly with a 50-line `useApiResource` hook that cancels stale requests automatically on unmount or dependency change.
+- **Alternatives Rejected and Why:**
+  - *Redux / TanStack Query:* Unnecessary dependency and conceptual overhead for V1's 6 views.
+- **Trade-offs and Limitations:** Navigating between tabs triggers fresh REST fetches rather than serving cached results across pages (keeps displayed security data immediately fresh).
+- **Validation Performed:** `npm audit` (0 vulnerabilities), 11 passing Vitest tests using `MemoryRouter`, and live browser navigation across all 6 routes.
+- **Status:** Final
+
+---
+
+## DEC-034 — Batched Workspace Dashboard Endpoints (Zero N+1)
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M7 — Complete frontend integration
+- **Problem or Context:** Computing Overview metrics, enriched dependency list columns, latest-scan-only security findings, and scan activity from the existing per-dependency endpoints would trigger N+1 HTTP/SQL calls.
+- **Options Considered:**
+  1. Issue one request per dependency from the React frontend.
+  2. Add minimal workspace-scoped endpoints (`GET /api/workspace/summary`, `GET /api/workspace/security`, `GET /api/workspace/activity`) and attach `latest_scan` to `GET /api/dependencies` using a single `LEFT JOIN LATERAL` + pre-aggregated `vuln_counts` CTE query (plus batch-loaded `raw_api_responses` for activity).
+- **Final Decision:** Option 2 — no new database tables or migrations required.
+- **Why the Decision Was Selected:** Eliminates N+1 queries, preserves backward compatibility with existing endpoints, enforces dev-workspace fail-closed `403` protection identically, and prevents double-counting vulnerabilities.
+- **Alternatives Rejected and Why:**
+  - *Client-side N+1:* Slow and scales poorly past a few packages.
+- **Trade-offs and Limitations:** `list_enriched_workspace_dependencies` currently filters/paginates in Python after fetching the workspace's dependencies; fine for V1 workspace sizes (move filtering into SQL if workspaces grow to thousands of dependencies).
+- **Validation Performed:** Verified in `backend/tests/test_workspace_api.py` (including production `403` fail-closed checks and `UNKNOWN` severity filter) and live browser rendering.
+- **Status:** Final
+
+---
+
+## DEC-035 — Nonexistent-Package Security Semantics (PyPI Must Confirm Existence for Clean Result)
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M7 — Complete frontend integration
+- **Problem or Context:** During M3–M6 live verification, `upkeep-nonexistent-pkg-999999 1.0.0` returned PyPI `404` and OSV `200 {}` (empty). Reporting `security = "no_known_vulnerabilities"` (`0` vulns) for a package whose existence PyPI could not confirm is misleading.
+- **Options Considered:**
+  1. Treat any successful empty OSV response as `no_known_vulnerabilities`.
+  2. Update `evaluate_security()` and `database/queries/dependency_summary.sql` so an empty OSV response when `pypi_succeeded=False` returns **`("unknown", None)`** (and `overall_indicator = "incomplete_assessment"`), while still surfacing real known vulnerabilities if OSV returns `> 0` advisories. Also enrich `ProviderStatusResponse.status` with `not_found` and `rate_limited` derived from persisted `status_code` / `error_message` (no DB migration required).
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Prevents false "clean" signals for misspelled or nonexistent packages while never hiding real CVEs when reported.
+- **Alternatives Rejected and Why:**
+  - *Trusting empty OSV blindly:* Creates silent false negatives for typosquatted or misspelled package names.
+- **Trade-offs and Limitations:** OSV pagination (`next_page_token`) is not yet looped beyond the first page (OSV returns up to ~1,000 vulns per page; `pillow 9.0.0` returned 88 in one page) — noted as a known limitation.
+- **Validation Performed:** Unit tests in `test_health_evaluator.py`, API integration test in `test_workspace_api.py`, updated `dependency_summary.sql` test in `test_database_integration.py`, and live browser check on `upkeep-nonexistent-pkg-999999` showing `PyPI: Not found` and `Security: Unknown`.
+- **Status:** Final
+
+---
+
+## DEC-036 — Separate Normal vs Synchronous Scan HTTP Timeouts
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M7 — Complete frontend integration
+- **Problem or Context:** Normal REST reads complete in milliseconds, while `POST /api/dependencies/{id}/scans` executes up to 3 external API calls synchronously with bounded retries and backoff.
+- **Options Considered:**
+  1. One short global timeout (e.g., 5s) across all requests.
+  2. `REQUEST_TIMEOUT_MS = 8000` for normal API calls and `SCAN_TIMEOUT_MS = 45000` specifically for `triggerDependencyScan`, with disabled duplicate-submit buttons and merged `AbortSignal` cancellation.
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Prevents spurious client-side timeouts while a real scan finishes safely on the backend, and does not fabricate live step-by-step progress that the synchronous API does not stream.
+- **Alternatives Rejected and Why:**
+  - *Short global timeout:* Causes false failures on slow upstream calls (e.g., `pillow` took `5.1s` live).
+- **Trade-offs and Limitations:** Users wait ~1.4–5.1s for the synchronous scan response with a spinner until completion.
+- **Validation Performed:** Live browser scan of `click 8.1.7` (`1.6s`, `Completed`) and unit tests verifying `409`/partial/failed states.
+- **Status:** Final
+
+---
+
+## DEC-037 — Accessible Semantic Badges & Safe External Link Handling
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M7 — Complete frontend integration
+- **Problem or Context:** Security tools must communicate status clearly without relying solely on color, and must safely render external URLs sourced from third-party package/advisory metadata.
+- **Options Considered:**
+  1. Color-only status dots and raw `<a href={url}>` links.
+  2. Reusable `StatusBadge` components pairing semantic color + Lucide icon + explicit text label (`green`, `amber`, `red`, `gray`), plus `safeExternalUrl()` allowing only `http:`/`https:` schemes with `rel="noopener noreferrer"`.
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Accessible for color-blind/screen-reader users and blocks `javascript:`/`data:` URL injection from upstream metadata.
+- **Alternatives Rejected and Why:**
+  - *Color-only indicators / unvalidated hrefs:* Poor accessibility and unnecessary XSS risk.
+- **Trade-offs and Limitations:** None meaningful for V1.
+- **Validation Performed:** Verified visually on desktop (`1280x800`) and mobile (`390x844`) screenshots across all 6 routes with `0` console errors.
+- **Status:** Final

@@ -10,6 +10,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api.routes.dependencies import router as dependencies_router
 from app.api.routes.health import router as health_router
 from app.api.routes.scans import router as scans_router
+from app.api.routes.workspace import router as workspace_router
 from app.core.config import settings
 from app.schemas.health import RootResponse
 
@@ -41,6 +42,7 @@ def create_app() -> FastAPI:
         return RootResponse(message="Welcome to UPkeep API", status="running")
 
     application.include_router(health_router, prefix="/api")
+    application.include_router(workspace_router, prefix="/api")
     application.include_router(dependencies_router, prefix="/api")
     application.include_router(scans_router, prefix="/api")
 

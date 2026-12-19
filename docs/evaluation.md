@@ -154,20 +154,33 @@ This document tracks **actual** verification results for each milestone, alongsi
 2. **Test fixture conflict with new partial unique index:** `test_provider_uniqueness_and_check_constraints` tried to insert a second `running` scan for the same dependency and was caught immediately by `uq_scan_runs_one_active_per_dependency`; updated test to reuse the active scan from `_seed_scan()`.
 3. **Sandbox outbound TCP vs live server:** Initial Uvicorn process started inside sandbox returned `503` on `/api/health/ready` (unexpectedly double-verifying safe failure handling); restarted with host network access for live PyPI/OSV/GitHub + PostgreSQL scans.
 
-### M7–M8
-*Not started yet. Full frontend integration lands in M7; final deployment/validation in M8.*
+### M7 — Complete Frontend Integration (2026-12-19)
+
+| Check | Command / Verification | Actual Result | Status |
+| --- | --- | --- | --- |
+| Backend unit tests | `cd backend && .venv/bin/pytest -m "not integration" -v` | **`75 passed, 25 deselected, 1 warning in 3.22s`** (includes nonexistent-package `unknown` regression tests) | Pass |
+| PostgreSQL 18 integration tests | `cd backend && .venv/bin/pytest -m "integration and not api" -v` | **`11 passed, 89 deselected, 1 warning in 0.43s`** | Pass |
+| API, scan & workspace integration tests | `cd backend && .venv/bin/pytest -m api -v` | **`14 passed, 86 deselected, 1 warning in 5.11s`** (`test_workspace_api.py` covers summary, filters, `UNKNOWN` severity, nonexistent pkg, prod `403`) | Pass |
+| Frontend Vitest suite (`4.1.12`) | `npm --prefix frontend test` | **`Test Files 2 passed (2)`, `Tests 11 passed (11)`** in `851ms` (`api.test.ts` 3, `App.test.tsx` 8) | Pass |
+| TypeScript + production build | `npm --prefix frontend run build` | Exit `0`; `dist/index.html` `0.48 kB`, CSS `22.92 kB`, JS `343.74 kB` (`791ms`) | Pass |
+| Frontend security audits | `npm --prefix frontend audit` & `--omit=dev` | **`found 0 vulnerabilities`** (both full and prod, including `react-router-dom`) | Pass |
+| Python security audit (fresh) | `uvx --from pip-audit pip-audit -r backend/requirements.txt` | **0 runtime vulnerabilities**; 1 dev-only finding: `pytest 8.4.2` (`PYSEC-2026-1845`, fix `9.0.3`, deferred) | Info |
+| Live browser E2E (all 6 pages + scan + mobile) | `http://localhost:5173` ↔ `http://127.0.0.1:8000` ↔ `upkeep_dev` | Passed: Overview (`4→5` deps), Dependencies, duplicate `pillow 9.0.0` (`409`), register & live scan `click 8.1.7` (`1.6s`, `8.5.1`, `0` vulns, `17,890` ★), `pillow` (`88` vulns, `Unknown` severities), nonexistent pkg (`Not found` / `Unknown`), Security `UNKNOWN` filter (`41` rows), Activity (`5` scans), Settings (`Healthy` / `Connected`, no secrets), mobile `390x844` drawer (`final_step_43.png`); `0` console/unexpected network errors | Pass |
+| Live backend failure & recovery | Stop FastAPI → click refresh/Retry → restart FastAPI → Retry | Failure (`final_step_64.png`): `Disconnected` + `Unable to load workspace summary` alert; Recovery (`final_step_70.png`): `Connected` + all `5` deps & scans restored, `0` console/network errors | Pass |
+
+#### Real Catch During M7 Browser Verification
+- Initial Vite dev server started inside the sandbox hit `EPERM: operation not permitted, stat '/Users/likithrajh/package.json'` from `browserslist` inside `@vitejs/plugin-react`. Restarting Vite with host filesystem access resolved it cleanly; zero app code changes required.
+
+### M8 (Upcoming)
+*Google OAuth, RBAC, containerization, and GCP deployment preparation.*
 
 ---
 
-## Known Limitations (as of M3–M6 Completion)
+## Known Limitations (as of M7 Completion)
 
-1. Frontend UI still shows the M1 foundation dashboard; dependency registration/scan views are scheduled for M7 (TypeScript API contract types added in `frontend/src/types/dependency.ts`).
-2. `POST/GET /api/dependencies` and `/scans` still use the **temporary controlled development workspace** (`403` outside `development`/`test`). No OAuth/RBAC yet.
-3. Unauthenticated GitHub requests are subject to GitHub's rate limit (60 req/hr) unless `GITHUB_TOKEN` is configured locally.
-4. `follow_redirects=False` prevents SSRF but treats legitimate upstream `301`/`302` redirects as `invalid_response`.
-5. OSV severity extracts only explicit `database_specific.severity` strings (`41/98` live advisories preserved as `NULL`).
-6. Non-GitHub upstream hosts (GitLab, Bitbucket) are reported as `not_applicable` (`repository_maintenance="unknown"`).
-7. Scans run synchronously in the FastAPI worker threadpool (~2–3s per scan); no background queue/scheduler yet.
-8. Python dev/test dependency `pytest 8.4.2` advisory `PYSEC-2026-1845` (fix `9.0.3`, dev-only; deferred).
-9. `fastapi.testclient` emits `StarletteDeprecationWarning` (`httpx` vs `httpx2`, `DEC-014`).
-10. M2 changes were still uncommitted in the working tree when M3–M6 began — commit carefully once reviewed.
+1. Temporary development workspace only (`403` outside `development`/`test`); no Google OAuth or RBAC yet (planned M8).
+2. Scans run synchronously (~1.4–5.1s live) with no live step-by-step progress stream or background scheduler.
+3. OSV `/v1/query` `next_page_token` pagination is not yet looped beyond page 1 (up to ~1,000 advisories per package; `pillow 9.0.0` returned 88 in one page).
+4. Workspace dependency list search/filtering currently executes in Python after a single batched SQL query (adequate for V1 scale).
+5. `pytest 8.4.2` dev-only advisory `PYSEC-2026-1845` (fix `9.0.3`, deferred) and `StarletteDeprecationWarning` (`httpx` vs `httpx2`, `DEC-014`).
+6. No Dockerfiles or GCP resources provisioned yet (next phase).

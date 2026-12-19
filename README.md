@@ -8,7 +8,7 @@ V1 will deliver an end-to-end dependency monitoring workflow for Python (PyPI) p
 - **OSV.dev API** — known security vulnerabilities for the installed version *(planned M4)*
 - **GitHub REST API** — upstream repository activity and maintenance signals *(planned M5)*
 
-> **Current Status:** `M3–M6 — Dependency intelligence and scan orchestration` **complete and verified** (awaiting Git commit/push confirmation). PyPI, OSV.dev, and GitHub integrations, two-phase scan orchestration, health indicators, and Alembic head `0003_scan_lock_and_archived` are live and verified across **105 automated tests** (73 unit + 11 DB integration + 13 API/scan integration + 8 frontend) plus 4 live provider scans. Frontend dashboard integration is next (`M7`).
+> **Current Status:** `M7 — Complete frontend integration` **complete and verified** (awaiting Git commit/push confirmation). All 6 dashboard routes (`Overview`, `Dependencies`, `Dependency Details`, `Security`, `Activity`, `Settings`) are connected end-to-end to FastAPI, PostgreSQL 18.4, PyPI, OSV.dev, and GitHub, with **111 passing automated tests** (75 unit + 11 DB integration + 14 API/scan/workspace integration + 11 frontend). Google OAuth/RBAC and containerization come next.
 
 ---
 
@@ -25,6 +25,9 @@ V1 will deliver an end-to-end dependency monitoring workflow for Python (PyPI) p
 | `POST /api/dependencies/{dependency_id}/scans` | Trigger synchronous 3-provider scan *(dev/test workspace only)* | `201` / `409` / `404` / `403` / `503` |
 | `GET /api/dependencies/{dependency_id}/scans` | Paginated scan history *(dev/test workspace only)* | `200` / `404` / `422` / `403` / `503` |
 | `GET /api/dependencies/{dependency_id}/scans/latest` | Latest scan, normalized data & health indicators *(dev/test workspace only)* | `200` / `404` / `403` / `503` |
+| `GET /api/workspace/summary` | Workspace overview metrics & 5 recent scans *(dev/test workspace only)* | `200` / `403` / `503` |
+| `GET /api/workspace/security` | Paginated latest-scan security findings (`severity` incl. `UNKNOWN`) | `200` / `403` / `503` |
+| `GET /api/workspace/activity` | Paginated historical scan timeline & provider outcomes | `200` / `403` / `503` |
 | `GET /api/dependencies/{dependency_id}/scans/{scan_id}` | Specific scan, normalized data & health indicators *(dev/test workspace only)* | `200` / `404` / `422` / `403` / `503` |
 
 > Dependency endpoints use a **temporary controlled development workspace** and fail closed (`403`) outside `development`/`test` environments. Authentication and RBAC are out of scope for V1.
@@ -132,10 +135,10 @@ UpKeep/
 
 - [x] **M0** — Project inspection and setup *(pushed: `dc8775b`)*
 - [x] **M1** — Basic application foundation *(pushed: `438a046`)*
-- [x] **M2** — Database foundation & core dependency APIs *(uncommitted in working tree)*
-- [x] **M3–M6** — PyPI, OSV.dev, GitHub integrations, health indicators & scan orchestration *(current checkpoint)*
-- [ ] **M7** — Frontend integration & dashboard
-- [ ] **M8** — V1 validation & documentation finalization
+- [x] **M2** — Database foundation & core dependency APIs *(pushed: `b8e129c`)*
+- [x] **M3–M6** — PyPI, OSV.dev, GitHub integrations, health indicators & scan orchestration *(pushed: `b8e129c`)*
+- [x] **M7** — Complete frontend integration *(current checkpoint)*
+- [ ] **M8** — Auth, validation, containerization & deployment prep
 
 ---
 

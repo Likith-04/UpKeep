@@ -16,10 +16,10 @@ from app.services.dependency_service import (
     DuplicateDependencyError,
     InvalidDependencyInputError,
     get_workspace_dependency,
-    list_workspace_dependencies,
     register_dependency,
     resolve_dev_workspace,
 )
+from app.services.workspace_service import list_enriched_workspace_dependencies
 
 router = APIRouter(prefix="/dependencies", tags=["dependencies"])
 
@@ -84,18 +84,22 @@ def create_dependency_endpoint(
 def list_dependencies_endpoint(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    search: str | None = Query(default=None, max_length=128),
+    status_filter: str | None = Query(default=None, alias="status"),
     db: Session = Depends(get_db),
 ) -> DependencyListResponse:
     org, team = _resolve_workspace_or_http_error(db)
-    items, total = list_workspace_dependencies(
+    items, total = list_enriched_workspace_dependencies(
         db,
         organization_id=org.id,
         team_id=team.id,
         limit=limit,
         offset=offset,
+        search=search,
+        status_filter=status_filter,
     )
     return DependencyListResponse(
-        items=[DependencyResponse.model_validate(item) for item in items],
+        items=items,
         total=total,
         limit=limit,
         offset=offset,
