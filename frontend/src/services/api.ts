@@ -1,4 +1,13 @@
 import type {
+  ActiveWorkspace,
+  AddMemberInput,
+  AuthMeResponse,
+  CreateOrganizationInput,
+  MemberResponse,
+  OrgSettingsResponse,
+  TeamSummary,
+} from '../types/auth'
+import type {
   Dependency,
   DependencyCreateInput,
   DependencyListResponse,
@@ -15,6 +24,18 @@ const REQUEST_TIMEOUT_MS = 8000
 // Synchronous backend scan may retry up to 3 external providers with backoff.
 const SCAN_TIMEOUT_MS = 45000
 
+// Kept strictly in memory (never localStorage or sessionStorage).
+let inMemoryCsrfToken: string | null = null
+let unauthorizedHandler: (() => void) | null = null
+
+export function setCsrfToken(token: string | null): void {
+  inMemoryCsrfToken = token
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler
+}
+
 export class ApiError extends Error {
   readonly status?: number
 
@@ -26,9 +47,20 @@ export class ApiError extends Error {
 }
 
 export function getApiBaseUrl(): string {
-  const configured = import.meta.env.VITE_API_BASE_URL?.trim()
-  const baseUrl = configured || DEFAULT_API_BASE_URL
-  return baseUrl.replace(/\/+$/, '')
+  const configured = import.meta.env.VITE_API_BASE_URL
+  if (configured !== undefined && configured !== '') {
+    return configured.trim().replace(/\/+$/, '')
+  }
+  // Empty string supports same-origin Docker/Nginx reverse proxy (`/api/...`).
+  if (configured === '') {
+    return ''
+  }
+  return DEFAULT_API_BASE_URL
+}
+
+export function getGoogleLoginUrl(redirectTo = '/'): string {
+  const qs = new URLSearchParams({ redirect_to: redirectTo })
+  return `${getApiBaseUrl()}/api/auth/google/login?${qs.toString()}`
 }
 
 function isValidHealthResponse(data: unknown): data is HealthResponse {
@@ -91,11 +123,12 @@ function mergeSignals(
 async function requestJson<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST'
+    method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
     body?: unknown
     timeoutMs?: number
     signal?: AbortSignal
     allowStatuses?: number[]
+    suppressUnauthorizedCallback?: boolean
   } = {},
 ): Promise<T> {
   const {
@@ -104,21 +137,29 @@ async function requestJson<T>(
     timeoutMs = REQUEST_TIMEOUT_MS,
     signal: externalSignal,
     allowStatuses = [],
+    suppressUnauthorizedCallback = false,
   } = options
 
   const url = `${getApiBaseUrl()}${path}`
   const merged = mergeSignals(timeoutMs, externalSignal)
+  const isMutating = method !== 'GET'
 
   try {
     const response = await fetch(url, {
       method,
+      credentials: 'include',
       headers: {
         Accept: 'application/json',
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(isMutating && inMemoryCsrfToken ? { 'X-CSRF-Token': inMemoryCsrfToken } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       signal: merged.signal,
     })
+
+    if (response.status === 401 && !suppressUnauthorizedCallback && unauthorizedHandler) {
+      unauthorizedHandler()
+    }
 
     if (!response.ok && !allowStatuses.includes(response.status)) {
       let detail = `Backend responded with HTTP ${response.status}.`
@@ -131,6 +172,9 @@ async function requestJson<T>(
       throw new ApiError(detail, response.status)
     }
 
+    if (response.status === 204) {
+      return undefined as T
+    }
     return (await response.json()) as T
   } catch (error) {
     if (error instanceof ApiError) {
@@ -148,7 +192,7 @@ async function requestJson<T>(
       throw new ApiError('Backend returned invalid JSON.')
     }
     throw new ApiError(
-      `Unable to reach the backend API at ${getApiBaseUrl()}. Make sure FastAPI is running.`,
+      `Unable to reach the backend API${getApiBaseUrl() ? ` at ${getApiBaseUrl()}` : ''}. Make sure FastAPI is running.`,
     )
   } finally {
     merged.cleanup()
@@ -156,7 +200,10 @@ async function requestJson<T>(
 }
 
 export async function fetchBackendHealth(signal?: AbortSignal): Promise<HealthResponse> {
-  const payload = await requestJson<unknown>('/api/health', { signal })
+  const payload = await requestJson<unknown>('/api/health', {
+    signal,
+    suppressUnauthorizedCallback: true,
+  })
   if (!isValidHealthResponse(payload)) {
     throw new ApiError('Backend returned an unexpected health response format.')
   }
@@ -169,6 +216,92 @@ export async function fetchDatabaseReadiness(
   return requestJson<ReadinessResponse>('/api/health/ready', {
     signal,
     allowStatuses: [503],
+    suppressUnauthorizedCallback: true,
+  })
+}
+
+export async function fetchCurrentAuth(signal?: AbortSignal): Promise<AuthMeResponse | null> {
+  try {
+    const data = await requestJson<AuthMeResponse>('/api/auth/me', {
+      signal,
+      suppressUnauthorizedCallback: true,
+    })
+    setCsrfToken(data.csrf_token)
+    return data
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      setCsrfToken(null)
+      return null
+    }
+    throw error
+  }
+}
+
+export async function logoutSession(): Promise<void> {
+  await requestJson<void>('/api/auth/logout', {
+    method: 'POST',
+    suppressUnauthorizedCallback: true,
+  })
+  setCsrfToken(null)
+}
+
+export async function createOrganization(
+  input: CreateOrganizationInput,
+): Promise<ActiveWorkspace> {
+  return requestJson<ActiveWorkspace>('/api/orgs', {
+    method: 'POST',
+    body: input,
+  })
+}
+
+export async function switchActiveWorkspace(
+  organization_id: string,
+  team_id: string,
+): Promise<ActiveWorkspace> {
+  return requestJson<ActiveWorkspace>('/api/orgs/active', {
+    method: 'POST',
+    body: { organization_id, team_id },
+  })
+}
+
+export async function fetchOrgTeams(
+  orgId: string,
+  signal?: AbortSignal,
+): Promise<TeamSummary[]> {
+  return requestJson<TeamSummary[]>(`/api/orgs/${orgId}/teams`, { signal })
+}
+
+export async function createOrgTeam(orgId: string, name: string): Promise<TeamSummary> {
+  return requestJson<TeamSummary>(`/api/orgs/${orgId}/teams`, {
+    method: 'POST',
+    body: { name },
+  })
+}
+
+export async function fetchOrgMembers(
+  orgId: string,
+  signal?: AbortSignal,
+): Promise<MemberResponse[]> {
+  return requestJson<MemberResponse[]>(`/api/orgs/${orgId}/members`, { signal })
+}
+
+export async function assignOrgMember(
+  orgId: string,
+  input: AddMemberInput,
+): Promise<MemberResponse> {
+  return requestJson<MemberResponse>(`/api/orgs/${orgId}/members`, {
+    method: 'POST',
+    body: input,
+  })
+}
+
+export async function updateOrgSettings(
+  orgId: string,
+  scan_interval_hours: number,
+): Promise<OrgSettingsResponse> {
+  return requestJson<OrgSettingsResponse>(`/api/orgs/${orgId}/settings`, {
+    method: 'PATCH',
+    body: { scan_interval_hours },
   })
 }
 

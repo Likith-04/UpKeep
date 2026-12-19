@@ -2,83 +2,42 @@
 
 **UPkeep** is a Team Open-Source Dependency & Security Hub built incrementally for the Progress Software AI Engineering Intern assignment.
 
-V1 will deliver an end-to-end dependency monitoring workflow for Python (PyPI) packages, combining data from three independent external providers:
+It combines data from three independent external providers:
+- **PyPI JSON API** — package metadata and upstream repository discovery
+- **OSV.dev API** — known security vulnerabilities for the installed version (bounded pagination, unknown severity preserved as `NULL`)
+- **GitHub REST API** — upstream repository activity, maintenance metrics, and archived status (SSRF-safe fixed host)
 
-- **PyPI JSON API** — package metadata and upstream repository discovery *(planned M3)*
-- **OSV.dev API** — known security vulnerabilities for the installed version *(planned M4)*
-- **GitHub REST API** — upstream repository activity and maintenance signals *(planned M5)*
-
-> **Current Status:** `M7 — Complete frontend integration` **complete and verified** (awaiting Git commit/push confirmation). All 6 dashboard routes (`Overview`, `Dependencies`, `Dependency Details`, `Security`, `Activity`, `Settings`) are connected end-to-end to FastAPI, PostgreSQL 18.4, PyPI, OSV.dev, and GitHub, with **111 passing automated tests** (75 unit + 11 DB integration + 14 API/scan/workspace integration + 11 frontend). Google OAuth/RBAC and containerization come next.
-
----
-
-## Implemented Endpoints (through M2)
-
-| Method & Path | Purpose | Status |
-| --- | --- | --- |
-| `GET /` | API welcome & running status | `200` |
-| `GET /api/health` | Database-independent process liveness | `200` |
-| `GET /api/health/ready` | Lightweight PostgreSQL readiness probe (`SELECT 1`) | `200` / `503` |
-| `POST /api/dependencies` | Register & normalize a Python dependency *(dev/test workspace only)* | `201` / `409` / `422` / `403` / `503` |
-| `GET /api/dependencies` | Paginated listing (`limit` 1..100, `offset` >= 0) *(dev/test workspace only)* | `200` / `422` / `403` / `503` |
-| `GET /api/dependencies/{dependency_id}` | Fetch single dependency *(dev/test workspace only)* | `200` / `404` / `422` / `403` / `503` |
-| `POST /api/dependencies/{dependency_id}/scans` | Trigger synchronous 3-provider scan *(dev/test workspace only)* | `201` / `409` / `404` / `403` / `503` |
-| `GET /api/dependencies/{dependency_id}/scans` | Paginated scan history *(dev/test workspace only)* | `200` / `404` / `422` / `403` / `503` |
-| `GET /api/dependencies/{dependency_id}/scans/latest` | Latest scan, normalized data & health indicators *(dev/test workspace only)* | `200` / `404` / `403` / `503` |
-| `GET /api/workspace/summary` | Workspace overview metrics & 5 recent scans *(dev/test workspace only)* | `200` / `403` / `503` |
-| `GET /api/workspace/security` | Paginated latest-scan security findings (`severity` incl. `UNKNOWN`) | `200` / `403` / `503` |
-| `GET /api/workspace/activity` | Paginated historical scan timeline & provider outcomes | `200` / `403` / `503` |
-| `GET /api/dependencies/{dependency_id}/scans/{scan_id}` | Specific scan, normalized data & health indicators *(dev/test workspace only)* | `200` / `404` / `422` / `403` / `503` |
-
-> Dependency endpoints use a **temporary controlled development workspace** and fail closed (`403`) outside `development`/`test` environments. Authentication and RBAC are out of scope for V1.
+> **Current Status:** `M8–M10` **implementation complete & tested** (uncommitted, awaiting review). **124 passing automated tests** (`112` backend pytest + `12` frontend Vitest), **`0` npm vulnerabilities**, **`0` pip-audit vulnerabilities** (both runtime and dev). Live Google OAuth sign-in awaits `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`; live Docker Compose boot awaits starting Docker Desktop; Google Cloud deployment is prepared (`docs/deployment.md`, `.github/workflows/deploy.yml`) and **not** yet provisioned.
 
 ---
 
-## Technology Stack
+## Architecture & Security Highlights
 
-| Layer | Implemented (through M2) | Planned Later |
-| --- | --- | --- |
-| Frontend | React 19, TypeScript 5.8, Vite 6, Tailwind CSS v4 (`@tailwindcss/vite`), Lucide React | Dashboard integration (M7); Firebase Hosting (production) |
-| Backend | Python 3.12, FastAPI, Uvicorn, Pydantic v2, `pydantic-settings`, SQLAlchemy 2.x, Psycopg 3, Alembic, `packaging` | `httpx` provider clients (M3–M5); Dockerized FastAPI on Cloud Run (production) |
-| Database | Native local **PostgreSQL 18.4** (`upkeep_dev` & `upkeep_test`, 8 tables, `ON DELETE RESTRICT`) | PG service container (CI); **Google Cloud SQL for PostgreSQL 18** (production) |
-| Testing | `pytest` (unit, DB integration, API integration), Vitest 4 + React Testing Library + `jsdom` | Mocked provider/workflow tests (M3–M6) |
-| Version Control | Git + GitHub (`main` tracking `origin/main`) | GitHub Actions CI/CD |
+- **Frontend:** React 19, TypeScript 5.8, Vite 6, Tailwind CSS v4, React Router v7, Lucide React
+- **Backend:** Python 3.12, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x, Psycopg 3, Alembic, Authlib, `httpx`, `packaging`
+- **Database:** Native **PostgreSQL 18.4** locally (`upkeep_dev` / `upkeep_test`); **Google Cloud SQL for PostgreSQL 18** target in production
+- **Auth & RBAC:** Google OAuth 2.0 / OIDC (`authlib`), opaque SHA-256-hashed PostgreSQL sessions (`HttpOnly`, `SameSite=Lax`, `Secure` outside dev/test), CSRF (`X-CSRF-Token`), Admin / Manager / Member roles enforced on backend
+- **Automation & Reliability:** Reusable scheduler service, protected `POST /api/internal/scans/run`, CLI runner (`python -m app.cli_scan`), atomic stale scan recovery, bounded OSV pagination (`MAX_OSV_PAGES=5`), structured JSON stdout logging with `X-Request-ID`
+- **Containers & CI/CD:** Multi-stage `backend/Dockerfile` & `frontend/Dockerfile` (Nginx same-origin `/api/` proxy), `compose.yaml` (PG 18 `/var/lib/postgresql` layout, no host port `5432` collision), `.github/workflows/{ci,deploy}.yml` (WIF-guarded)
 
 ---
 
-## Local Development Setup
+## Quick Start
 
-### 1. Local PostgreSQL 18 Databases
-Requires native PostgreSQL 18 running on `localhost:5432` with least-privilege roles and `PUBLIC` revoked:
-- `upkeep_dev` owned by `upkeep_dev_user`
-- `upkeep_test` owned by `upkeep_test_user`
+### Option A — Local Native Development
 
-Copy `backend/.env.example` to `backend/.env` and fill in both URLs (never commit `backend/.env`).
-
-### 2. Backend (`http://localhost:8000`)
-
+**Backend (`http://localhost:8000`):**
 ```bash
 cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-alembic upgrade head                                                # upkeep_dev (forward-only!)
-alembic -x target=test upgrade head                                 # upkeep_test (strict guard)
-psql -h localhost -p 5432 -U upkeep_dev_user -d upkeep_dev -f ../database/seed.sql
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env   # set DATABASE_URL, TEST_DATABASE_URL, and optional Google OAuth / GitHub token
+alembic upgrade head
+alembic -x target=test upgrade head
 uvicorn app.main:app --reload --port 8000
 ```
 
-Run tests by tier:
-```bash
-cd backend
-source .venv/bin/activate
-pytest -m "not integration" -v            # 47 offline unit tests
-pytest -m "integration and not api" -v    # 11 real PostgreSQL 18 integration tests
-pytest -m api -v                          # 7 API integration tests (upkeep_test)
-```
-
-### 3. Frontend (`http://localhost:5173`)
-
+**Frontend (`http://localhost:5173`):**
 ```bash
 cd frontend
 npm ci
@@ -86,66 +45,37 @@ cp .env.example .env
 npm run dev
 ```
 
-Frontend verification:
+### Option B — Containerized Stack (Docker Compose)
+
 ```bash
-cd frontend
-npm test            # Vitest 4 + React Testing Library (8 tests)
-npm run typecheck   # TypeScript check (tsc -b --noEmit)
-npm run build       # TypeScript check + Vite production build
+cp .env.example .env   # set local-only POSTGRES_PASSWORD and secrets
+docker compose up --build
+# Optional demo seed: docker compose --profile seed run --rm seed
 ```
+- Frontend (with same-origin `/api/` proxy): `http://localhost:8080`
+- Backend readiness: `http://localhost:8001/api/health/ready`
 
 ---
 
-## Repository Structure (as of M2 Final Completion)
+## Tests & Audits
 
-```text
-UpKeep/
-├── frontend/               # React + TypeScript + Vite + Tailwind CSS v4
-├── backend/
-│   ├── app/
-│   │   ├── api/routes/{health.py,dependencies.py}
-│   │   ├── core/config.py
-│   │   ├── database/{base.py,session.py}
-│   │   ├── models/         # 8 SQLAlchemy 2.x models (ON DELETE RESTRICT)
-│   │   ├── repositories/dependency_repository.py
-│   │   ├── schemas/{health.py,dependency.py}
-│   │   ├── services/dependency_service.py
-│   │   └── main.py
-│   ├── tests/{conftest.py,test_health.py,test_config.py,test_dependency_service.py,test_database_integration.py,test_api_integration.py}
-│   ├── alembic.ini
-│   ├── pyproject.toml
-│   ├── requirements.txt
-│   └── .env.example
-├── database/
-│   ├── migrations/
-│   │   ├── env.py
-│   │   ├── script.py.mako
-│   │   └── versions/{0001_initial_schema.py,0002_dependency_identity_and_history_constraints.py}
-│   ├── queries/dependency_summary.sql
-│   └── seed.sql
-├── docs/{architecture.md,workflow.md,evaluation.md}
-├── UPkeep_DECISION_LOG.md
-├── .gitignore
-└── README.md
+```bash
+cd backend && .venv/bin/pytest -q                           # 112 tests
+npm --prefix frontend test -- --run                         # 12 tests
+cd frontend && ./node_modules/.bin/tsc -b --noEmit && npm run build
+npm --prefix frontend audit --omit=dev && npm --prefix frontend audit
 ```
-
----
-
-## V1 Milestone Roadmap
-
-- [x] **M0** — Project inspection and setup *(pushed: `dc8775b`)*
-- [x] **M1** — Basic application foundation *(pushed: `438a046`)*
-- [x] **M2** — Database foundation & core dependency APIs *(pushed: `b8e129c`)*
-- [x] **M3–M6** — PyPI, OSV.dev, GitHub integrations, health indicators & scan orchestration *(pushed: `b8e129c`)*
-- [x] **M7** — Complete frontend integration *(current checkpoint)*
-- [ ] **M8** — Auth, validation, containerization & deployment prep
 
 ---
 
 ## Documentation
 
-- [Architecture](docs/architecture.md)
-- [Workflow](docs/workflow.md)
-- [Evaluation & Test Tracking](docs/evaluation.md)
-- [Technical Decision Log](UPkeep_DECISION_LOG.md)
-- [Backend Setup Notes](backend/README.md)
+- [UPkeep_DECISION_LOG.md](UPkeep_DECISION_LOG.md) — Technical decisions `DEC-001` through `DEC-042`
+- [docs/architecture.md](docs/architecture.md) — System & data architecture
+- [docs/workflow.md](docs/workflow.md) — Scan & processing workflow
+- [docs/evaluation.md](docs/evaluation.md) — Verified test results, 11-case matrix & limitations
+- [docs/security.md](docs/security.md) — RBAC permission matrix, OAuth/session/CSRF/SSRF controls
+- [docs/operations.md](docs/operations.md) — Structured logging, scheduler, stale recovery, assessor onboarding
+- [docs/deployment.md](docs/deployment.md) — GCP target architecture, WIF CI/CD, 3,000-user scaling & cost estimate
+- [docs/ai-working-log.md](docs/ai-working-log.md) — Concise AI-assisted working log
+- [backend/README.md](backend/README.md) — Backend API & CLI reference

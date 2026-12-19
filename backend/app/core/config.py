@@ -15,14 +15,14 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "UPkeep API"
-    APP_VERSION: str = "0.1.0"
+    APP_VERSION: str = "0.2.0"
     APP_ENV: str = "development"
     BACKEND_CORS_ORIGINS: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
     ]
+    FRONTEND_URL: str = "http://localhost:5173"
 
     # Database configuration (PostgreSQL 18 / Google Cloud SQL PostgreSQL 18 compatible).
-    # repr=False prevents accidental credential exposure in debug/exception reprs.
     DATABASE_URL: str | None = Field(default=None, repr=False)
     TEST_DATABASE_URL: str | None = Field(default=None, repr=False)
     DB_POOL_SIZE: int = Field(default=5, ge=1, le=50)
@@ -30,22 +30,46 @@ class Settings(BaseSettings):
     DB_POOL_TIMEOUT_SECONDS: int = Field(default=30, ge=1, le=120)
     DB_CONNECT_TIMEOUT_SECONDS: int = Field(default=10, ge=1, le=60)
 
-    # Temporary controlled development/test workspace slugs (V1 pre-auth).
-    # Dependency endpoints fail closed when APP_ENV is not 'development' or 'test'.
-    DEV_WORKSPACE_ORG_SLUG: str = "local-workspace"
-    DEV_WORKSPACE_TEAM_SLUG: str = "default"
+    # Google OAuth 2.0 / OpenID Connect (M8)
+    GOOGLE_CLIENT_ID: str | None = Field(default=None, repr=False)
+    GOOGLE_CLIENT_SECRET: str | None = Field(default=None, repr=False)
+    GOOGLE_REDIRECT_URI: str = "http://localhost:8000/api/auth/google/callback"
+    SESSION_SECRET: str | None = Field(default=None, repr=False)
+    SESSION_COOKIE_NAME: str = "upkeep_session"
+    SESSION_COOKIE_SECURE: bool | None = None
+    SESSION_TTL_HOURS: int = Field(default=24, ge=1, le=168)
+    OAUTH_STATE_TTL_MINUTES: int = Field(default=10, ge=1, le=30)
 
-    # External provider HTTP & scan settings (M3-M6)
+    # External provider HTTP & scan settings (M3-M6, M9)
     HTTP_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0, le=60.0)
     HTTP_MAX_RETRIES: int = Field(default=2, ge=0, le=5)
     HTTP_RETRY_BACKOFF_SECONDS: float = Field(default=0.5, ge=0.0, le=10.0)
     HTTP_MAX_RESPONSE_BYTES: int = Field(default=5 * 1024 * 1024, ge=1024, le=25 * 1024 * 1024)
-    # Optional read-only GitHub token (higher rate limits). Never log or return it.
     GITHUB_TOKEN: str | None = Field(default=None, repr=False)
-    # Repository inactivity threshold in days for maintenance health dimension.
     REPO_INACTIVITY_THRESHOLD_DAYS: int = Field(default=365, ge=1, le=3650)
-    # Custom User-Agent header sent to external providers (recommended by PyPI & GitHub).
-    HTTP_USER_AGENT: str = "UPkeep/0.1.0 (+dependency-monitoring)"
+    HTTP_USER_AGENT: str = "UPkeep/0.2.0 (+dependency-monitoring)"
+
+    # Automated scanning & reliability (M9)
+    SCHEDULER_SECRET: str | None = Field(default=None, repr=False)
+    DEFAULT_SCAN_INTERVAL_HOURS: int = Field(default=24, ge=1, le=720)
+    SCHEDULER_BATCH_SIZE: int = Field(default=10, ge=1, le=100)
+    SCHEDULER_MAX_RUNTIME_SECONDS: int = Field(default=120, ge=10, le=600)
+    SCAN_STALE_TIMEOUT_MINUTES: int = Field(default=10, ge=1, le=120)
+
+    @property
+    def cookie_secure(self) -> bool:
+        if self.SESSION_COOKIE_SECURE is not None:
+            return self.SESSION_COOKIE_SECURE
+        return self.APP_ENV.strip().lower() not in {"development", "test"}
+
+    @property
+    def google_oauth_configured(self) -> bool:
+        return bool(
+            self.GOOGLE_CLIENT_ID
+            and self.GOOGLE_CLIENT_ID.strip()
+            and self.GOOGLE_CLIENT_SECRET
+            and self.GOOGLE_CLIENT_SECRET.strip()
+        )
 
     @field_validator("BACKEND_CORS_ORIGINS", mode="before")
     @classmethod

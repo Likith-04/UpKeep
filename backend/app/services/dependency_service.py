@@ -6,20 +6,16 @@ from packaging.version import InvalidVersion, Version
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
-from app.models import Dependency, Organization, Team
+from app.models import Dependency
 from app.repositories import (
     count_dependencies_for_team,
     create_dependency,
     get_dependency_for_team,
-    get_organization_by_slug,
-    get_team_by_slug,
     list_dependencies_for_team,
 )
 
 # PEP 508 package identifier grammar (rejects whitespace, slashes, path traversal, symbols).
 PEP508_PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$")
-ALLOWED_DEV_WORKSPACE_ENVS = frozenset({"development", "test"})
 
 
 class InvalidDependencyInputError(ValueError):
@@ -32,14 +28,6 @@ class DuplicateDependencyError(Exception):
 
 class DependencyNotFoundError(Exception):
     """Raised when a dependency does not exist within the owning workspace."""
-
-
-class DevWorkspaceDisabledError(Exception):
-    """Raised when temporary dev-only dependency endpoints are accessed outside dev/test."""
-
-
-class DevWorkspaceNotConfiguredError(Exception):
-    """Raised when the configured dev organization/team has not been seeded."""
 
 
 def normalize_package_name(raw_name: str) -> tuple[str, str]:
@@ -67,35 +55,6 @@ def normalize_version(raw_version: str) -> tuple[str, str]:
             f"Installed version '{original}' is not a valid PEP 440 version."
         ) from exc
     return original, canonicalize_version(parsed, strip_trailing_zero=True)
-
-
-def resolve_dev_workspace(session: Session) -> tuple[Organization, Team]:
-    """Resolve the controlled V1 development/test workspace, failing closed otherwise.
-
-    NOTE: Temporary development mechanism only — NOT production authentication or RBAC.
-    """
-    if settings.APP_ENV.strip().lower() not in ALLOWED_DEV_WORKSPACE_ENVS:
-        raise DevWorkspaceDisabledError(
-            "Development workspace dependency endpoints are disabled in this environment."
-        )
-
-    org = get_organization_by_slug(session, slug=settings.DEV_WORKSPACE_ORG_SLUG)
-    if org is None:
-        raise DevWorkspaceNotConfiguredError(
-            "Configured development workspace organization is not initialized."
-        )
-
-    team = get_team_by_slug(
-        session,
-        organization_id=org.id,
-        slug=settings.DEV_WORKSPACE_TEAM_SLUG,
-    )
-    if team is None:
-        raise DevWorkspaceNotConfiguredError(
-            "Configured development workspace team is not initialized."
-        )
-
-    return org, team
 
 
 def register_dependency(

@@ -33,7 +33,7 @@ def test_health_contains_status_application_and_version(client: TestClient) -> N
     payload = response.json()
     assert payload["status"] == "healthy"
     assert payload["application"] == "UPkeep API"
-    assert payload["version"] == "0.1.0"
+    assert payload["version"] == "0.2.0"
 
 
 def test_health_matches_pydantic_schema(client: TestClient) -> None:
@@ -43,7 +43,7 @@ def test_health_matches_pydantic_schema(client: TestClient) -> None:
     assert set(payload.keys()) == set(HealthResponse.model_fields.keys())
     assert parsed.status == "healthy"
     assert parsed.application == "UPkeep API"
-    assert parsed.version == "0.1.0"
+    assert parsed.version == "0.2.0"
 
 
 def test_cors_allows_configured_vite_origin(client: TestClient) -> None:
@@ -53,7 +53,7 @@ def test_cors_allows_configured_vite_origin(client: TestClient) -> None:
     )
     assert response.status_code == 200
     assert response.headers.get("access-control-allow-origin") == "http://localhost:5173"
-    assert "access-control-allow-credentials" not in response.headers
+    assert response.headers.get("access-control-allow-credentials") == "true"
 
 
 def test_cors_blocks_unconfigured_origin(client: TestClient) -> None:

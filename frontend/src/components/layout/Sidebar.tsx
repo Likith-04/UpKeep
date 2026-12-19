@@ -1,6 +1,7 @@
 import {
   Activity,
   LayoutDashboard,
+  LogOut,
   Package,
   Settings,
   Shield,
@@ -8,6 +9,7 @@ import {
   X,
 } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
+import { useAuth } from '../../context/AuthContext'
 
 const NAV_ITEMS = [
   { label: 'Overview', to: '/', icon: LayoutDashboard, end: true },
@@ -23,7 +25,24 @@ interface SidebarProps {
   onCloseMobile: () => void
 }
 
+const ROLE_LABELS: Record<string, string> = {
+  admin: 'Admin',
+  manager: 'Manager',
+  member: 'Member',
+}
+
 export function Sidebar({ workspaceLabel, mobileOpen, onCloseMobile }: SidebarProps) {
+  const { user, organizations, activeWorkspace, switchWorkspace, logout } = useAuth()
+
+  const workspaceOptions = organizations.flatMap((org) =>
+    org.teams.map((team) => ({
+      value: `${org.organization_id}:${team.id}`,
+      label: `${org.organization_name} / ${team.name}`,
+      orgId: org.organization_id,
+      teamId: team.id,
+    })),
+  )
+
   const content = (
     <div className="flex h-full flex-col">
       <div className="flex h-16 items-center justify-between border-b border-slate-200 px-6">
@@ -67,12 +86,70 @@ export function Sidebar({ workspaceLabel, mobileOpen, onCloseMobile }: SidebarPr
         ))}
       </nav>
 
-      <div className="border-t border-slate-200 px-5 py-4">
-        <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
-          Workspace
-        </p>
-        <p className="mt-1 truncate text-xs font-medium text-slate-700">{workspaceLabel}</p>
-        <p className="mt-0.5 text-[11px] text-slate-500">Development mode</p>
+      <div className="space-y-3 border-t border-slate-200 px-5 py-4">
+        <div>
+          <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
+            Workspace
+          </p>
+          {workspaceOptions.length > 1 && activeWorkspace ? (
+            <select
+              aria-label="Select active workspace"
+              value={`${activeWorkspace.organization_id}:${activeWorkspace.team_id}`}
+              onChange={(e) => {
+                const selected = workspaceOptions.find((o) => o.value === e.target.value)
+                if (selected) {
+                  void switchWorkspace(selected.orgId, selected.teamId)
+                }
+              }}
+              className="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
+            >
+              {workspaceOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <p className="mt-1 truncate text-xs font-medium text-slate-700">{workspaceLabel}</p>
+          )}
+          {activeWorkspace && (
+            <span className="mt-1.5 inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+              Role: {ROLE_LABELS[activeWorkspace.role] ?? activeWorkspace.role}
+            </span>
+          )}
+        </div>
+
+        {user && (
+          <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
+            <div className="flex min-w-0 items-center gap-2">
+              {user.picture_url ? (
+                <img
+                  src={user.picture_url}
+                  alt={user.display_name}
+                  referrerPolicy="no-referrer"
+                  className="h-7 w-7 shrink-0 rounded-full object-cover"
+                />
+              ) : (
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-100 text-xs font-semibold text-blue-700">
+                  {user.display_name.slice(0, 1).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0">
+                <p className="truncate text-xs font-medium text-slate-800">{user.display_name}</p>
+                <p className="truncate text-[10px] text-slate-500">{user.email}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              aria-label="Sign out"
+              title="Sign out"
+              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   )

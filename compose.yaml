@@ -1,0 +1,117 @@
+# UPkeep local containerized stack (isolated from native macOS PostgreSQL on port 5432).
+# Usage:
+#   cp .env.example .env   # then set real local-only random passwords/secrets
+#   docker compose up --build
+#
+# Optional demo seed (one-shot profile):
+#   docker compose --profile seed run --rm seed
+
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-upkeep_compose}
+      POSTGRES_USER: ${POSTGRES_USER:-upkeep_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in root .env}
+    volumes:
+      # Official PostgreSQL 18 image uses /var/lib/postgresql (versioned subdirectory layout).
+      - upkeep_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-upkeep_app} -d ${POSTGRES_DB:-upkeep_compose}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    # Deliberately NO host port 5432 binding to avoid colliding with native PostgreSQL 18.
+
+  migrate:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-upkeep_app}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-upkeep_compose}
+    command: ["alembic", "upgrade", "head"]
+
+  seed:
+    image: postgres:18
+    profiles: ["seed"]
+    restart: "no"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./database/seed.sql:/seed.sql:ro
+    command:
+      - psql
+      - -h
+      - postgres
+      - -U
+      - ${POSTGRES_USER:-upkeep_app}
+      - -d
+      - ${POSTGRES_DB:-upkeep_compose}
+      - -f
+      - /seed.sql
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      APP_NAME: UPkeep API
+      APP_VERSION: "0.2.0"
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-upkeep_app}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-upkeep_compose}
+      BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-http://localhost:8080}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:8080}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8080/api/auth/google/callback}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      SCHEDULER_SECRET: ${SCHEDULER_SECRET:-}
+      PORT: "8000"
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8001}:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_API_BASE_URL: ""
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-8080}:8080"
+
+volumes:
+  upkeep_pgdata:

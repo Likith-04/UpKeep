@@ -171,16 +171,50 @@ This document tracks **actual** verification results for each milestone, alongsi
 #### Real Catch During M7 Browser Verification
 - Initial Vite dev server started inside the sandbox hit `EPERM: operation not permitted, stat '/Users/likithrajh/package.json'` from `browserslist` inside `@vitejs/plugin-react`. Restarting Vite with host filesystem access resolved it cleanly; zero app code changes required.
 
-### M8 (Upcoming)
-*Google OAuth, RBAC, containerization, and GCP deployment preparation.*
+### M8–M10 — Auth, RBAC, Automation, Logging, Containers & CI/CD Prep (2026-12-19)
+
+| Check | Command / Verification | Actual Result | Status |
+| --- | --- | --- | --- |
+| Migration `0004_auth_rbac_and_settings` (`upkeep_dev` & `upkeep_test`) | Forward-only `alembic upgrade head && current && check` | `0004_auth_rbac_and_settings (head)`, **`No new upgrade operations detected.`** on both DBs | Pass |
+| Backend full pytest suite (`pytest 9.2.0`) | `cd backend && .venv/bin/pytest -q` | **`112 passed, 3 warnings in 9.22s`** (unit + PostgreSQL 18 + API + scan + workspace + auth/RBAC + scheduler/stale recovery + OSV pagination) | Pass |
+| Python security audit (runtime + dev) | `pip-audit -r backend/requirements.txt` & `requirements-dev.txt` (isolated temp venv) | **`No known vulnerabilities found`** for **both** runtime and dev (`PYSEC-2026-1845` resolved by `pytest 9.2.0`) | Pass |
+| Frontend Vitest suite (`4.1.12`) | `npm --prefix frontend test -- --run` | **`Test Files 2 passed (2)`, `Tests 12 passed (12)`** in `847ms` (incl. login redirect, onboarding, Member read-only UI, CSRF header, logout) | Pass |
+| Frontend TypeScript + prod build | `cd frontend && ./node_modules/.bin/tsc -b --noEmit && npm run build` | Exit `0`; `dist/index.html` `0.48 kB`, CSS `24.63 kB`, JS `363.10 kB` (`890ms`) | Pass |
+| Frontend security audits | `npm --prefix frontend audit --omit=dev && npm --prefix frontend audit` | **`found 0 vulnerabilities`** (both production and full) | Pass |
+| Secret & ignored-env check | `git ls-files` `.env` check + `git check-ignore -v backend/.env .env` | Zero tracked `.env` files; both `backend/.env` and `.env` ignored by `.gitignore:2:.env` | Pass |
+| Docker Compose syntax validation | `POSTGRES_PASSWORD=syntax_check_only docker compose config --quiet` | Exit `0` (`compose.yaml syntax OK`) | Pass |
+| Live Docker Compose build & boot | `docker compose up --build -d` (`Engine 29.6.1`, `Compose v5.2.0`, `arm64`, `29Gi` free) | `upkeep-postgres-1` healthy (`/var/lib/postgresql`), `upkeep-migrate-1` exit `0` (`0004_auth_rbac_and_settings`, `alembic check` clean), `upkeep-backend-1` healthy (`377MB`, non-root `uid=999`, no `.env`, no `pytest`), `upkeep-frontend-1` (`77MB`, non-root `uid=101`) | Pass |
+| Compose routing, SPA & security gates | `curl` against `http://localhost:8080` & `8001` | `/` `200`, nested `/dependencies/<uuid>` `200`, `/api/health` `200`, `/api/health/ready` `200`, unauth `/api/dependencies` `401`, unconfigured OAuth `503`, `/api/internal/scans/run` `403` (missing/bad secret) | Pass |
+| OAuth query-string & log leakage check | Canary callback `?code=FAKE_CODE_CANARY_123&state=FAKE_STATE_CANARY_456` + `docker compose logs` | **`ZERO_OAUTH_CANARY_LEAK=OK`**; backend logged `path` only (`--no-access-log`), Nginx logged nothing (`access_log off;`) | Pass |
+| Containerized scheduled scan & restart persistence | `seed` profile → `python -m app.cli_scan` → `docker compose restart postgres backend frontend` | Live scan `completed` (`4.92s`, `88` vulns, `13.0.0`, `14,101` ★); **100% persisted** after restarting all 3 containers | Pass |
+| Cloud Run `PORT` & AMD64 readiness | `docker run -e PORT=9090 -e APP_ENV=production upkeep-backend` + `docker buildx ls` | `/api/health` `200` on `127.0.0.1:9090`; `desktop-linux*` supports `linux/amd64` + `linux/arm64` | Pass |
+| Native PostgreSQL coexistence | `pg_isready -h localhost -p 5432` | `localhost:5432 - accepting connections` (completely unaffected) | Pass |
+| Live Google OAuth sign-in | Check `backend/.env` / `.env` keys (values never printed) | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` not yet configured; verified via mocked tests & callback state-replay tests | Awaiting credentials |
+| GitHub Actions CI/CD & GCP deploy | `.github/workflows/{ci,deploy}.yml` | Created (`deploy.yml` guarded by `vars.GCP_DEPLOY_ENABLED == 'true'`); not yet pushed or executed remotely | Prepared, not deployed |
+
+#### Evaluation Matrix (11 Concrete Test Cases — Automated + Live)
+
+| # | Case | Source | Result |
+| --- | --- | --- | --- |
+| 1 | `pillow 9.0.0` (outdated, heavily vulnerable) | Live M3–M7 scan | `completed`, latest `13.0.0`, **`88` vulns** (`41` NULL severity), `14,101` ★, `needs_attention` |
+| 2 | `requests 2.19.0` (outdated, vulnerable) | Live M3–M7 scan | `completed`, latest `2.34.2`, **`10` vulns**, `54,885` ★, `needs_attention` |
+| 3 | `httpx 0.28.1` (0 vulns, update available) | Live M3–M7 scan | `completed`, latest `0.29.0`, **`0` vulns**, `16,046` ★, `monitor` |
+| 4 | `click 8.1.7` (0 vulns, update available) | Live M7 browser scan | `completed` (`1.6s`), latest `8.5.1`, **`0` vulns**, `17,890` ★ |
+| 5 | `upkeep-nonexistent-pkg-999999 1.0.0` *(failure/weak case)* | Live + `test_workspace_api.py` | `partial`, PyPI `404` (`not_found`), OSV `200 {}` → **`security=unknown`**, `vulnerability_count=None` |
+| 6 | OSV timeout during scan *(failure case)* | `test_scan_integration.py` | `partial`, PyPI/GH preserved, **`security=unknown`** (never `0`!) |
+| 7 | All 3 providers return `503` *(failure case)* | `test_scan_integration.py` | `failed`, zero fabricated rows, `security=unknown` |
+| 8 | PyPI package without GitHub URL *(weak metadata case)* | `test_scan_integration.py` | `completed`, GitHub `not_applicable`, `repository_maintenance=unknown` |
+| 9 | OSV `next_page_token` overflow (>5 pages) *(failure case)* | `test_scheduler_and_recovery.py` | Fails closed (`invalid_response`) rather than silently truncating advisories |
+| 10 | Stale `running` scan vs healthy `running` scan | `test_scheduler_and_recovery.py` | Only stale scan finalized `failed`; healthy active & completed scans untouched |
+| 11 | OAuth state replay, CSRF mismatch, Member mutation, cross-org access | `test_auth_rbac.py` | All rejected (`invalid_state`, `403`, `403`, `404`) |
 
 ---
 
-## Known Limitations (as of M7 Completion)
+## Known Limitations (as of M10 Preparation)
 
-1. Temporary development workspace only (`403` outside `development`/`test`); no Google OAuth or RBAC yet (planned M8).
-2. Scans run synchronously (~1.4–5.1s live) with no live step-by-step progress stream or background scheduler.
-3. OSV `/v1/query` `next_page_token` pagination is not yet looped beyond page 1 (up to ~1,000 advisories per package; `pillow 9.0.0` returned 88 in one page).
-4. Workspace dependency list search/filtering currently executes in Python after a single batched SQL query (adequate for V1 scale).
-5. `pytest 8.4.2` dev-only advisory `PYSEC-2026-1845` (fix `9.0.3`, deferred) and `StarletteDeprecationWarning` (`httpx` vs `httpx2`, `DEC-014`).
-6. No Dockerfiles or GCP resources provisioned yet (next phase).
+1. Live Google OAuth sign-in awaits `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` configuration.
+2. Live Docker Compose build/boot awaits starting Docker Desktop on macOS.
+3. GCP deployment is prepared (`.github/workflows/deploy.yml`, `docs/deployment.md`) but **not** yet provisioned or deployed.
+4. Minor upstream deprecation warnings: `StarletteDeprecationWarning` (`httpx` vs `httpx2`) and two `AuthlibDeprecationWarning` notices (`httpx2` / `joserfc` ahead of Authlib 2.0).
+5. Workspace dependency list search/filtering executes in Python after a single batched SQL query (adequate for V1; move into SQL when team lists exceed ~1,000 packages).
+6. No automated TTL cleanup job yet for expired `sessions` / consumed `oauth_states`.

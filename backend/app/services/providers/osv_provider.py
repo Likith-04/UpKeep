@@ -6,6 +6,7 @@ import httpx
 from app.services.providers.base import ProviderFetchResult, request_json_with_retries
 
 OSV_QUERY_URL = "https://api.osv.dev/v1/query"
+MAX_OSV_PAGES = 5
 
 
 @dataclass(frozen=True)
@@ -93,47 +94,93 @@ def fetch_osv_vulnerabilities(
     canonical_package_name: str,
     installed_version: str,
 ) -> tuple[ProviderFetchResult, list[NormalizedVulnerability] | None]:
-    """Query OSV.dev for vulnerabilities affecting the installed PyPI package version."""
-    payload = {
-        "package": {
-            "name": canonical_package_name,
-            "ecosystem": "PyPI",
-        },
-        "version": installed_version,
-    }
-    result = request_json_with_retries(
-        client,
-        provider="osv",
-        method="POST",
-        url=OSV_QUERY_URL,
-        json_body=payload,
+    """Query OSV.dev for vulnerabilities with bounded next_page_token pagination."""
+    merged_vulns: dict[str, NormalizedVulnerability] = {}
+    all_raw_vulns: list[Any] = []
+    page_token: str | None = None
+    last_status_code: int | None = None
+
+    for page_index in range(MAX_OSV_PAGES):
+        payload: dict[str, Any] = {
+            "package": {
+                "name": canonical_package_name,
+                "ecosystem": "PyPI",
+            },
+            "version": installed_version,
+        }
+        if page_token is not None:
+            payload["page_token"] = page_token
+
+        result = request_json_with_retries(
+            client,
+            provider="osv",
+            method="POST",
+            url=OSV_QUERY_URL,
+            json_body=payload,
+        )
+        if not result.success:
+            return result, None
+
+        last_status_code = result.http_status_code
+        if not isinstance(result.raw_json, dict):
+            return (
+                ProviderFetchResult(
+                    provider="osv",
+                    success=False,
+                    status="invalid_response",
+                    http_status_code=result.http_status_code,
+                    error_message="osv returned an unexpected JSON structure.",
+                ),
+                None,
+            )
+
+        normalized = normalize_osv_response(result.raw_json)
+        if normalized is None:
+            return (
+                ProviderFetchResult(
+                    provider="osv",
+                    success=False,
+                    status="invalid_response",
+                    http_status_code=result.http_status_code,
+                    error_message="osv response contains invalid 'vulns' field.",
+                ),
+                None,
+            )
+
+        for vuln in normalized:
+            merged_vulns.setdefault(vuln.advisory_id, vuln)
+
+        raw_page_vulns = result.raw_json.get("vulns")
+        if isinstance(raw_page_vulns, list):
+            all_raw_vulns.extend(raw_page_vulns)
+
+        next_token = result.raw_json.get("next_page_token")
+        if not isinstance(next_token, str) or not next_token.strip():
+            combined_raw: dict[str, Any] = (
+                {"vulns": all_raw_vulns, "pages_fetched": page_index + 1}
+                if page_index > 0
+                else result.raw_json
+            )
+            return (
+                ProviderFetchResult(
+                    provider="osv",
+                    success=True,
+                    status="success",
+                    http_status_code=last_status_code,
+                    raw_json=combined_raw,
+                ),
+                list(merged_vulns.values()),
+            )
+        page_token = next_token.strip()
+
+    # Never silently treat a truncated OSV response as a complete assessment.
+    return (
+        ProviderFetchResult(
+            provider="osv",
+            success=False,
+            status="invalid_response",
+            http_status_code=last_status_code,
+            error_message=f"osv response exceeded maximum pagination limit ({MAX_OSV_PAGES} pages).",
+        ),
+        None,
     )
-    if not result.success:
-        return result, None
-
-    if not isinstance(result.raw_json, dict):
-        return (
-            ProviderFetchResult(
-                provider="osv",
-                success=False,
-                status="invalid_response",
-                http_status_code=result.http_status_code,
-                error_message="osv returned an unexpected JSON structure.",
-            ),
-            None,
-        )
-
-    normalized = normalize_osv_response(result.raw_json)
-    if normalized is None:
-        return (
-            ProviderFetchResult(
-                provider="osv",
-                success=False,
-                status="invalid_response",
-                http_status_code=result.http_status_code,
-                error_message="osv response contains invalid 'vulns' field.",
-            ),
-            None,
-        )
-
-    return result, normalized

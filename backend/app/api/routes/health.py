@@ -1,10 +1,14 @@
+import logging
+
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from app.core.config import settings
+from app.core.logging_config import log_event
 from app.database.session import check_database_readiness
 from app.schemas.health import HealthResponse, ReadinessResponse
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["health"])
 
 
@@ -30,5 +34,6 @@ def get_readiness() -> JSONResponse:
         payload = ReadinessResponse(status="ready", database="connected")
         return JSONResponse(status_code=200, content=payload.model_dump())
 
+    log_event(logger, logging.WARNING, "health.db_unavailable", "Database readiness probe failed")
     payload = ReadinessResponse(status="not_ready", database="unavailable")
     return JSONResponse(status_code=503, content=payload.model_dump())

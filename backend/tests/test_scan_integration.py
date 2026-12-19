@@ -29,6 +29,7 @@ from app.models import (
 )
 from app.repositories import create_dependency, create_organization, create_scan_run, create_team
 from app.services.scan_service import ScanAlreadyInProgressError, execute_dependency_scan
+from tests.auth_helpers import cleanup_test_org_and_users, create_test_user_with_session
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = BACKEND_DIR.parent
@@ -318,6 +319,15 @@ def test_scan_api_routes_history_latest_and_workspace_isolation(
     org_id, dep = _seed_workspace(factory, org_slug=slug, team_slug="default")
     other_org_id, other_dep = _seed_workspace(factory, org_slug=other_slug, team_slug="default")
 
+    with factory() as s:
+        from app.models import Organization, Team
+
+        org = s.get(Organization, org_id)
+        team = s.get(Team, dep.team_id)
+        assert org is not None and team is not None
+        user, cookies, csrf = create_test_user_with_session(s, org=org, team=team, role="manager")
+        user_id = user.id
+
     app = create_app()
 
     def _override_get_db() -> Generator[Session, None, None]:
@@ -326,50 +336,41 @@ def test_scan_api_routes_history_latest_and_workspace_isolation(
 
     app.dependency_overrides[get_db] = _override_get_db
     client = TestClient(app)
+    client.cookies.update(cookies)
 
     try:
         with (
-            patch.object(settings, "APP_ENV", "test"),
-            patch.object(settings, "DEV_WORKSPACE_ORG_SLUG", slug),
-            patch.object(settings, "DEV_WORKSPACE_TEAM_SLUG", "default"),
             patch("app.services.scan_service.get_session_factory", return_value=factory),
             patch(
                 "app.services.scan_service.build_http_client",
                 side_effect=lambda: httpx.Client(transport=httpx.MockTransport(_mock_transport_all_ok)),
             ),
         ):
-            # Before any scan: /latest -> 404 (not 422 UUID error!)
             assert client.get(f"/api/dependencies/{dep.id}/scans/latest").status_code == 404
 
-            # Trigger two sequential scans to verify history preservation
-            s1 = client.post(f"/api/dependencies/{dep.id}/scans")
+            s1 = client.post(f"/api/dependencies/{dep.id}/scans", headers=csrf)
             assert s1.status_code == 201
-            s2 = client.post(f"/api/dependencies/{dep.id}/scans")
+            s2 = client.post(f"/api/dependencies/{dep.id}/scans", headers=csrf)
             assert s2.status_code == 201
             assert s1.json()["id"] != s2.json()["id"]
 
-            # Paginated history
             hist = client.get(f"/api/dependencies/{dep.id}/scans?limit=1&offset=0")
             assert hist.status_code == 200
             assert hist.json()["total"] == 2
             assert hist.json()["items"][0]["id"] == s2.json()["id"]
 
-            # /latest returns second scan
             latest = client.get(f"/api/dependencies/{dep.id}/scans/latest")
             assert latest.status_code == 200
             assert latest.json()["id"] == s2.json()["id"]
 
-            # Specific scan retrieval
             detail = client.get(f"/api/dependencies/{dep.id}/scans/{s1.json()['id']}")
             assert detail.status_code == 200
             assert detail.json()["id"] == s1.json()["id"]
 
-            # Invalid scan UUID -> 422
             assert client.get(f"/api/dependencies/{dep.id}/scans/not-a-uuid").status_code == 422
 
-            # Other workspace dependency -> 404
             assert client.get(f"/api/dependencies/{other_dep.id}/scans/latest").status_code == 404
-            assert client.post(f"/api/dependencies/{other_dep.id}/scans").status_code == 404
+            assert client.post(f"/api/dependencies/{other_dep.id}/scans", headers=csrf).status_code == 404
     finally:
-        _cleanup_org(factory, org_id)
-        _cleanup_org(factory, other_org_id)
+        with factory() as s:
+            cleanup_test_org_and_users(s, org_ids=[org_id, other_org_id], user_ids=[user_id])

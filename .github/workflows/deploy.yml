@@ -1,0 +1,85 @@
+name: Deploy to Google Cloud (Guarded)
+
+# Prepared for the GCP deployment milestone using Workload Identity Federation (NO JSON keys).
+# Remains inert until repository variable GCP_DEPLOY_ENABLED is explicitly set to 'true'.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Build, migrate & deploy
+    if: vars.GCP_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    env:
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      GCP_REGION: ${{ vars.GCP_REGION }}
+      ARTIFACT_REPO: ${{ vars.ARTIFACT_REPO }}
+      CLOUD_RUN_SERVICE: ${{ vars.CLOUD_RUN_SERVICE }}
+      MIGRATION_JOB: ${{ vars.MIGRATION_JOB }}
+      CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
+      FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+      API_PUBLIC_URL: ${{ vars.API_PUBLIC_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud via Workload Identity Federation
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK & configure Docker auth
+        uses: google-github-actions/setup-gcloud@v2
+      - run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
+
+      - name: Build and push backend image (linux/amd64)
+        run: |
+          IMAGE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${ARTIFACT_REPO}/upkeep-backend:${GITHUB_SHA}"
+          docker buildx build --platform linux/amd64 -f backend/Dockerfile -t "$IMAGE" --push .
+          echo "BACKEND_IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Update and execute Alembic migration Cloud Run Job
+        run: |
+          gcloud run jobs update "${MIGRATION_JOB}" \
+            --image="${BACKEND_IMAGE}" \
+            --region="${GCP_REGION}" \
+            --set-cloudsql-instances="${CLOUD_SQL_INSTANCE}"
+          gcloud run jobs execute "${MIGRATION_JOB}" --region="${GCP_REGION}" --wait
+
+      - name: Deploy FastAPI backend to Cloud Run
+        run: |
+          gcloud run deploy "${CLOUD_RUN_SERVICE}" \
+            --image="${BACKEND_IMAGE}" \
+            --region="${GCP_REGION}" \
+            --set-cloudsql-instances="${CLOUD_SQL_INSTANCE}" \
+            --set-env-vars="APP_ENV=production" \
+            --set-secrets="DATABASE_URL=DATABASE_URL:latest,GOOGLE_CLIENT_ID=GOOGLE_CLIENT_ID:latest,GOOGLE_CLIENT_SECRET=GOOGLE_CLIENT_SECRET:latest,SESSION_SECRET=SESSION_SECRET:latest,SCHEDULER_SECRET=SCHEDULER_SECRET:latest,GITHUB_TOKEN=GITHUB_TOKEN:latest" \
+            --allow-unauthenticated
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend (same-origin /api rewrite via Firebase Hosting -> Cloud Run)
+        working-directory: frontend
+        env:
+          # Empty string routes /api/** through Firebase Hosting's same-origin rewrite to Cloud Run
+          # so HttpOnly SameSite=Lax Secure session cookies work cleanly in all browsers.
+          VITE_API_BASE_URL: ""
+        run: npm ci && npm run build
+
+      - name: Deploy frontend to Firebase Hosting
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          projectId: ${{ vars.FIREBASE_PROJECT_ID }}
+          channelId: live
+          entryPoint: frontend

@@ -2,13 +2,16 @@ import logging
 import uuid
 from collections.abc import Callable
 from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import httpx
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.logging_config import log_event
 from app.database.session import get_session_factory
 from app.models import Dependency, PackageMetadata, RawApiResponse, RepositoryHealth, ScanRun, Vulnerability
 from app.repositories import (
@@ -193,6 +196,57 @@ def _build_scan_detail_response(
     )
 
 
+def recover_stale_scans(
+    *,
+    session_factory: Callable[[], Session] | None = None,
+    stale_after_minutes: int | None = None,
+) -> int:
+    """Atomically finalize orphaned pending/running scans older than the timeout.
+
+    Only rows still in ('pending', 'running') AND started before cutoff are updated,
+    so healthy active scans and already-finalized scans are never touched.
+    """
+    make_session = session_factory if session_factory is not None else get_session_factory()
+    timeout_minutes = (
+        stale_after_minutes
+        if stale_after_minutes is not None
+        else settings.SCAN_STALE_TIMEOUT_MINUTES
+    )
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(minutes=timeout_minutes)
+
+    with make_session() as session:
+        stmt = (
+            update(ScanRun)
+            .where(
+                ScanRun.status.in_(("pending", "running")),
+                ScanRun.started_at < cutoff,
+            )
+            .values(
+                status="failed",
+                completed_at=now,
+                error_summary=(
+                    f"Scan exceeded stale timeout ({timeout_minutes} minutes) "
+                    "and was recovered as failed."
+                ),
+            )
+        )
+        result = session.execute(stmt)
+        recovered = int(result.rowcount or 0)
+        session.commit()
+
+    if recovered > 0:
+        log_event(
+            logger,
+            logging.WARNING,
+            "scan.stale_recovered",
+            "Recovered stale scan runs",
+            recovered_count=recovered,
+            timeout_minutes=timeout_minutes,
+        )
+    return recovered
+
+
 def execute_dependency_scan(
     *,
     dependency: Dependency,
@@ -314,6 +368,19 @@ def execute_dependency_scan(
                 error_summary=error_summary,
             )
             s2.commit()
+            log_event(
+                logger,
+                logging.INFO,
+                "scan.completed",
+                "Dependency scan finalized",
+                scan_id=str(scan_id),
+                dependency_id=str(dependency.id),
+                package=dependency.normalized_package_name,
+                status=final_status,
+                pypi_status=pypi_result.status,
+                osv_status=osv_result.status,
+                github_status=github_result.status,
+            )
 
             raw_rows, metadata, vulns, repo_health = get_scan_details(s2, scan_run_id=scan_id)
             return _build_scan_detail_response(

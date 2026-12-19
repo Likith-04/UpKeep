@@ -1,43 +1,38 @@
-# UPkeep Backend (M3–M6 Complete Intelligence Engine)
+# UPkeep Backend (`0.2.0`)
 
-FastAPI backend for UPkeep V1 with:
-- Native local PostgreSQL 18.4, SQLAlchemy 2.x, Psycopg 3, Alembic (`../database/migrations`, head `0003_scan_lock_and_archived`)
-- Isolated external providers (`app/services/providers/`): **PyPI JSON API**, **OSV.dev API**, **GitHub REST API** (fixed hosts, `follow_redirects=False`, bounded streaming sizes, retries, token redaction)
-- Two-phase synchronous scan orchestration (`app/services/scan_service.py`) with partial unique index lock preventing overlapping scans
-- Explainable dimension-level health indicators (`app/services/health_evaluator.py`)
+FastAPI backend with PostgreSQL 18.4, SQLAlchemy 2.x, Psycopg 3, Alembic (`../database/migrations`, head `0004_auth_rbac_and_settings`), Authlib Google OIDC, RBAC, automated scan scheduling, stale scan recovery, and structured JSON logging.
 
-## Local Setup & Migrations
+## Setup & Migrations
 
 ```bash
 cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt      # runtime-only Docker image uses requirements.txt
 cp .env.example .env
-# Set DATABASE_URL, TEST_DATABASE_URL, and optional GITHUB_TOKEN
-alembic upgrade head                                                # upkeep_dev (forward-only)
-alembic -x target=test upgrade head                                 # upkeep_test (strict guard)
-psql -h localhost -p 5432 -U upkeep_dev_user -d upkeep_dev -f ../database/seed.sql
+alembic upgrade head                     # upkeep_dev (forward-only)
+alembic -x target=test upgrade head      # upkeep_test (strict guard)
 uvicorn app.main:app --reload --port 8000
 ```
 
-## Endpoints
+## API Endpoints
 
-- `GET /` — API welcome & status
-- `GET /api/health` — database-independent liveness
-- `GET /api/health/ready` — PostgreSQL readiness probe (`200` / `503`)
-- `POST /api/dependencies` — register & normalize dependency *(dev/test workspace only)*
-- `GET /api/dependencies` — paginated dependency list *(dev/test workspace only)*
-- `GET /api/dependencies/{dependency_id}` — dependency detail *(dev/test workspace only)*
-- `POST /api/dependencies/{dependency_id}/scans` — trigger 3-provider scan *(dev/test workspace only)*
-- `GET /api/dependencies/{dependency_id}/scans` — paginated scan history *(dev/test workspace only)*
-- `GET /api/dependencies/{dependency_id}/scans/latest` — latest scan + normalized data + health indicators
-- `GET /api/dependencies/{dependency_id}/scans/{scan_id}` — specific scan + normalized data + health indicators
+- **Health:** `GET /`, `GET /api/health` (liveness), `GET /api/health/ready` (DB readiness)
+- **Auth:** `GET /api/auth/google/login`, `GET /api/auth/google/callback`, `GET /api/auth/me`, `POST /api/auth/logout` *(CSRF)*
+- **Orgs & RBAC:** `POST /api/orgs`, `POST /api/orgs/active`, `GET/POST /api/orgs/{org_id}/teams`, `GET/POST /api/orgs/{org_id}/members`, `PATCH /api/orgs/{org_id}/settings`
+- **Workspace:** `GET /api/workspace/{summary,security,activity}`
+- **Dependencies:** `POST /api/dependencies` *(Admin/Manager + CSRF)*, `GET /api/dependencies`, `GET /api/dependencies/{id}`
+- **Scans:** `POST /api/dependencies/{id}/scans` *(Admin/Manager + CSRF)*, `GET /api/dependencies/{id}/scans`, `GET /api/dependencies/{id}/scans/latest`, `GET /api/dependencies/{id}/scans/{scan_id}`
+- **Internal Scheduler:** `POST /api/internal/scans/run` *(requires `X-Scheduler-Secret`; `503` if unset, `403` if invalid)*
 
-## Run Tests by Tier
+## CLI Utilities
 
 ```bash
-pytest -m "not integration" -v            # 73 offline unit tests
-pytest -m "integration and not api" -v    # 11 PostgreSQL 18 integration tests (upkeep_test)
-pytest -m api -v                          # 13 API & scan integration tests (upkeep_test)
+.venv/bin/python -m app.cli_scan                                              # Run one bounded scheduled batch + stale recovery
+.venv/bin/python -m app.cli_assessor --email user@example.com --org-slug local-workspace --team-slug default --role member
+```
+
+## Tests
+
+```bash
+.venv/bin/pytest -q
 ```

@@ -1,8 +1,11 @@
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app.api.deps import WorkspaceContext, get_workspace_context, require_csrf, require_roles
+from app.core.logging_config import log_event
 from app.database.session import get_db
 from app.schemas.dependency import (
     DependencyCreateRequest,
@@ -11,54 +14,34 @@ from app.schemas.dependency import (
 )
 from app.services.dependency_service import (
     DependencyNotFoundError,
-    DevWorkspaceDisabledError,
-    DevWorkspaceNotConfiguredError,
     DuplicateDependencyError,
     InvalidDependencyInputError,
     get_workspace_dependency,
     register_dependency,
-    resolve_dev_workspace,
 )
 from app.services.workspace_service import list_enriched_workspace_dependencies
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/dependencies", tags=["dependencies"])
-
-
-def _resolve_workspace_or_http_error(db: Session):
-    try:
-        return resolve_dev_workspace(db)
-    except DevWorkspaceDisabledError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=str(exc),
-        ) from exc
-    except DevWorkspaceNotConfiguredError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
 
 
 @router.post(
     "",
     response_model=DependencyResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Register a Python dependency (dev workspace)",
+    summary="Register a Python dependency (admin or manager)",
 )
 def create_dependency_endpoint(
     payload: DependencyCreateRequest,
+    _csrf=Depends(require_csrf),
+    workspace: WorkspaceContext = Depends(require_roles("admin", "manager")),
     db: Session = Depends(get_db),
 ) -> DependencyResponse:
-    """Validate, normalize, and register a dependency in the controlled dev workspace.
-
-    Does not verify package existence on PyPI (provider integration begins in M3).
-    """
-    org, team = _resolve_workspace_or_http_error(db)
     try:
         dependency = register_dependency(
             db,
-            organization_id=org.id,
-            team_id=team.id,
+            organization_id=workspace.organization.id,
+            team_id=workspace.team.id,
             package_name=payload.package_name,
             installed_version=payload.installed_version,
         )
@@ -73,26 +56,37 @@ def create_dependency_endpoint(
             detail=str(exc),
         ) from exc
 
+    log_event(
+        logger,
+        logging.INFO,
+        "dependency.registered",
+        "Dependency registered",
+        user_id=str(workspace.user.id),
+        org_id=str(workspace.organization.id),
+        team_id=str(workspace.team.id),
+        dependency_id=str(dependency.id),
+        package=dependency.normalized_package_name,
+    )
     return DependencyResponse.model_validate(dependency)
 
 
 @router.get(
     "",
     response_model=DependencyListResponse,
-    summary="List dependencies in the dev workspace",
+    summary="List dependencies in the active authorized workspace",
 )
 def list_dependencies_endpoint(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     search: str | None = Query(default=None, max_length=128),
     status_filter: str | None = Query(default=None, alias="status"),
+    workspace: WorkspaceContext = Depends(get_workspace_context),
     db: Session = Depends(get_db),
 ) -> DependencyListResponse:
-    org, team = _resolve_workspace_or_http_error(db)
     items, total = list_enriched_workspace_dependencies(
         db,
-        organization_id=org.id,
-        team_id=team.id,
+        organization_id=workspace.organization.id,
+        team_id=workspace.team.id,
         limit=limit,
         offset=offset,
         search=search,
@@ -109,18 +103,18 @@ def list_dependencies_endpoint(
 @router.get(
     "/{dependency_id}",
     response_model=DependencyResponse,
-    summary="Get a dependency by ID (dev workspace)",
+    summary="Get a dependency by ID in the active authorized workspace",
 )
 def get_dependency_endpoint(
     dependency_id: uuid.UUID,
+    workspace: WorkspaceContext = Depends(get_workspace_context),
     db: Session = Depends(get_db),
 ) -> DependencyResponse:
-    org, team = _resolve_workspace_or_http_error(db)
     try:
         dependency = get_workspace_dependency(
             db,
-            organization_id=org.id,
-            team_id=team.id,
+            organization_id=workspace.organization.id,
+            team_id=workspace.team.id,
             dependency_id=dependency_id,
         )
     except DependencyNotFoundError as exc:

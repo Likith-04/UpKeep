@@ -1,0 +1,9 @@
+.venv
+tests
+__pycache__
+.pytest_cache
+.env
+.env.*
+!.env.example
+*.pyc
+README.md

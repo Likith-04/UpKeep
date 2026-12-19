@@ -731,3 +731,89 @@ This log records meaningful architectural, technical, security, database, API, t
 - **Trade-offs and Limitations:** None meaningful for V1.
 - **Validation Performed:** Verified visually on desktop (`1280x800`) and mobile (`390x844`) screenshots across all 6 routes with `0` console errors.
 - **Status:** Final
+
+---
+
+## DEC-038 — Google OAuth 2.0 / OIDC via Authlib & Opaque PostgreSQL Sessions
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M8 — Authentication, membership, and RBAC
+- **Problem or Context:** Replace the temporary unauthenticated dev workspace (`DEC-025`) with real Google authentication, multi-replica safe OAuth state validation, CSRF protection, and zero tokens stored in `localStorage`.
+- **Options Considered:**
+  1. Stateless JWT stored in `localStorage`.
+  2. Authlib Google OIDC (`openid email profile`, validating `state`, `nonce`, JWKS signature, `iss`, `aud`, `exp`, `email_verified`) + opaque SHA-256-hashed PostgreSQL `sessions` table (`HttpOnly`, `SameSite=Lax`, `Secure` outside dev/test) + PostgreSQL `oauth_states` + in-memory `X-CSRF-Token` header verified with `hmac.compare_digest`.
+- **Final Decision:** Option 2 (migration `0004_auth_rbac_and_settings`). Removed `DEV_WORKSPACE_*` bypass completely.
+- **Why the Decision Was Selected:** Immediate server-side logout/revocation, zero XSS token theft via `localStorage`, multi-replica Cloud Run safety without sticky sessions, and stable identity keyed by `UNIQUE(auth_provider, external_subject)` (Google `sub`).
+- **Alternatives Rejected and Why:**
+  - *JWT in `localStorage`:* Exposed to XSS and cannot be immediately revoked.
+- **Trade-offs and Limitations:** One lightweight DB lookup per authenticated API request; live Google OAuth sign-in awaits user-supplied `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`.
+- **Validation Performed:** Verified in `backend/tests/test_auth_rbac.py` (unconfigured `503`, callback state replay rejection, token hashing, expiry, CSRF, logout revocation) and frontend Vitest auth tests.
+- **Status:** Final
+
+---
+
+## DEC-039 — Organization/Team RBAC Enforcement & Composite Membership Integrity
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M8 — Authentication, membership, and RBAC
+- **Problem or Context:** Enforce `admin`, `manager`, and `member` permissions across organizations and teams without allowing cross-organization team assignments or privilege escalation.
+- **Options Considered:**
+  1. UI-only permission hiding.
+  2. Database composite FKs on `team_memberships` (`(organization_id, team_id) -> teams` and `(organization_id, user_id) -> organization_memberships`, both `ON DELETE RESTRICT`) plus backend FastAPI dependencies (`get_workspace_context`, `require_roles`).
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Prevents invalid cross-org team memberships at the PostgreSQL layer, guarantees `member` read-only (`403` on mutations), confines `manager` to assigned teams, and grants `admin` full org control.
+- **Alternatives Rejected and Why:**
+  - *Frontend-only checks:* Trivial to bypass via direct REST calls.
+- **Trade-offs and Limitations:** Assigning a member requires them to sign in once with Google first so their verified `sub` exists (no unverified pre-provisioning or email-domain auto-join).
+- **Validation Performed:** `test_rbac_admin_manager_member_and_cross_team_isolation` and `test_onboarding_creates_org_and_admin_membership` on real PostgreSQL 18.
+- **Status:** Final
+
+---
+
+## DEC-040 — Bounded OSV Pagination, Stale Scan Recovery & Protected Internal Scheduler
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M9 — Automation, reliability, and logging
+- **Problem or Context:** Complete automated scanning, orphaned `running` scan recovery, and OSV `next_page_token` pagination without adding Celery/Redis/Kafka.
+- **Options Considered:**
+  1. Introduce Celery + Redis worker fleet.
+  2. Reusable `scheduler_service.run_scheduled_scans()` + atomic `recover_stale_scans()` (`UPDATE ... WHERE status IN ('pending','running') AND started_at < cutoff`) + local CLI (`python -m app.cli_scan`) + protected internal endpoint (`POST /api/internal/scans/run`, `X-Scheduler-Secret` fails closed `503`/`403`) + bounded `MAX_OSV_PAGES=5` loop failing closed on overflow.
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Single-developer maintainable, Cloud Scheduler ready, respects per-org `scan_interval_hours`, and never silently truncates vulnerability counts or kills healthy running scans.
+- **Alternatives Rejected and Why:**
+  - *Celery/Redis:* Explicit V1 non-goal.
+- **Trade-offs and Limitations:** Batch size (`10`) and max runtime (`120s`) bound each trigger invocation; scale to Cloud Tasks if thousands of dependencies must scan simultaneously.
+- **Validation Performed:** `backend/tests/test_scheduler_and_recovery.py` (5 passing tests against real PostgreSQL 18 and mocked HTTP).
+- **Status:** Final
+
+---
+
+## DEC-041 — Runtime vs Dev Python Dependency Split & Pytest 9.2 Upgrade
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M9–M10 — Security hardening and containerization
+- **Problem or Context:** `backend/requirements.txt` previously included `pytest 8.4.2`, which carried dev-only advisory `PYSEC-2026-1845` (fix `9.0.3`) and bloated production container images.
+- **Options Considered:**
+  1. Keep `pytest` in runtime `requirements.txt`.
+  2. Split into runtime-only `backend/requirements.txt` (used by `backend/Dockerfile`) and `backend/requirements-dev.txt` (upgrading `pytest>=9.0.3,<10.0`, installed `9.2.0`).
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Removes test tooling from production images and resolves the dev-only advisory cleanly.
+- **Trade-offs and Limitations:** Developers install `-r backend/requirements-dev.txt`; Docker installs `-r backend/requirements.txt`.
+- **Validation Performed:** Full `pytest` suite (`112 passed` on `pytest 9.2.0`) and `pip-audit` verification (recorded in `docs/evaluation.md`).
+- **Status:** Final
+
+---
+
+## DEC-042 — Containerization (PostgreSQL 18 Layout), Same-Origin Nginx Proxy & WIF CI/CD
+
+- **Date:** 2026-12-19
+- **Development Milestone:** M10 — Containerization and deployment preparation
+- **Problem or Context:** Containerize UPkeep for reproducible local execution and future Google Cloud Run / Cloud SQL / Firebase Hosting deployment without colliding with native macOS PostgreSQL on port `5432` or committing GCP credentials.
+- **Options Considered:**
+  1. Expose Compose Postgres on host port `5432` and hardcode backend URL in frontend image.
+  2. Root-context multi-stage `backend/Dockerfile` (Python 3.12, non-root, runtime deps only, sibling `database/migrations/`), multi-stage `frontend/Dockerfile` (`node:22-alpine` → `nginx:1.27-alpine` on port `8080`, same-origin `/api/` reverse proxy forwarding cookies & CSRF), `compose.yaml` using official PostgreSQL 18 volume `/var/lib/postgresql` with **no host port `5432`**, one-shot `migrate` service, optional `seed` profile, GitHub Actions CI + WIF-guarded `deploy.yml`.
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Preserves native PostgreSQL 18 coexistence, avoids CORS/cookie issues in Compose, keeps migrations out of replica startup, and prepares zero-key WIF cloud deployments without provisioning billable resources early.
+- **Trade-offs and Limitations:** Live Google OAuth sign-in awaits user-supplied `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`.
+- **Validation Performed:** `docker compose config --quiet` passed; live `docker compose up --build -d` verified (`upkeep-postgres-1` healthy, `upkeep-migrate-1` exit `0` at `0004_auth_rbac_and_settings`, `upkeep-backend-1` healthy `377MB` non-root `upkeep`, `upkeep-frontend-1` `77MB` non-root `nginx`), `PORT=9090` Cloud Run check passed, restart persistence verified (`pillow 9.0.0`, `88` vulns, `13.0.0`, `14,101` ★), zero OAuth canary leakage in backend/Nginx logs, and `buildx` confirmed `linux/amd64` support.
+- **Status:** Final

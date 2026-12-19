@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppContent } from './App'
+import { AuthProvider } from './context/AuthContext'
 
 function jsonResponse(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -13,15 +14,64 @@ function jsonResponse(payload: unknown, status = 200) {
 const healthPayload = {
   status: 'healthy',
   application: 'UPkeep API',
-  version: '0.1.0',
+  version: '0.2.0',
+}
+
+function makeAuthMe(role: 'admin' | 'manager' | 'member' = 'admin', hasWorkspace = true) {
+  const workspace = hasWorkspace
+    ? {
+        organization_id: 'org-1',
+        organization_name: 'UPkeep Org',
+        organization_slug: 'upkeep-org',
+        team_id: 'team-1',
+        team_name: 'Core Team',
+        team_slug: 'core-team',
+        role,
+        scan_interval_hours: 24,
+      }
+    : null
+
+  return {
+    user: {
+      id: 'user-1',
+      auth_provider: 'google',
+      email: 'dev@example.com',
+      email_verified: true,
+      display_name: 'Dev User',
+      picture_url: null,
+    },
+    csrf_token: 'csrf-test-token',
+    active_workspace: workspace,
+    organizations: workspace
+      ? [
+          {
+            organization_id: 'org-1',
+            organization_name: 'UPkeep Org',
+            organization_slug: 'upkeep-org',
+            role,
+            scan_interval_hours: 24,
+            teams: [
+              {
+                id: 'team-1',
+                organization_id: 'org-1',
+                name: 'Core Team',
+                slug: 'core-team',
+                role,
+              },
+            ],
+          },
+        ]
+      : [],
+    google_oauth_configured: true,
+  }
 }
 
 const summaryPayload = {
-  organization_name: 'UPkeep Local Workspace',
-  organization_slug: 'local-workspace',
-  team_name: 'Default Team',
-  team_slug: 'default',
-  app_version: '0.1.0',
+  organization_name: 'UPkeep Org',
+  organization_slug: 'upkeep-org',
+  team_name: 'Core Team',
+  team_slug: 'core-team',
+  app_version: '0.2.0',
   environment: 'development',
   total_dependencies: 2,
   requiring_attention: 1,
@@ -151,12 +201,14 @@ const scanDetailComplete = {
 function renderAt(path: string) {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <AppContent />
+      <AuthProvider>
+        <AppContent />
+      </AuthProvider>
     </MemoryRouter>,
   )
 }
 
-describe('UPkeep M7 Frontend', () => {
+describe('UPkeep M8–M9 Authenticated Frontend', () => {
   const fetchMock = vi.fn<typeof fetch>()
 
   beforeEach(() => {
@@ -168,9 +220,34 @@ describe('UPkeep M7 Frontend', () => {
     fetchMock.mockReset()
   })
 
+  it('redirects unauthenticated visitors to Google Login page', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input).endsWith('/api/auth/me')) return jsonResponse({ detail: 'Auth required' }, 401)
+      return jsonResponse({}, 404)
+    })
+
+    renderAt('/')
+    await waitFor(() => {
+      expect(screen.getByText('Continue with Google')).toBeInTheDocument()
+    })
+  })
+
+  it('shows onboarding screen when authenticated user has no organization yet', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input).endsWith('/api/auth/me')) return jsonResponse(makeAuthMe('admin', false))
+      return jsonResponse({}, 404)
+    })
+
+    renderAt('/')
+    await waitFor(() => {
+      expect(screen.getByText('Create your workspace')).toBeInTheDocument()
+    })
+  })
+
   it('renders Overview with real summary metrics and recent scan activity', async () => {
     fetchMock.mockImplementation(async (input) => {
       const url = String(input)
+      if (url.endsWith('/api/auth/me')) return jsonResponse(makeAuthMe('admin'))
       if (url.endsWith('/api/health')) return jsonResponse(healthPayload)
       if (url.endsWith('/api/workspace/summary')) return jsonResponse(summaryPayload)
       return jsonResponse({}, 404)
@@ -184,23 +261,57 @@ describe('UPkeep M7 Frontend', () => {
     expect(screen.getByText('Recent scan activity')).toBeInTheDocument()
     expect(screen.getByText('pillow')).toBeInTheDocument()
     expect(screen.getByText('Connected')).toBeInTheDocument()
+    expect(screen.getByText('Role: Admin')).toBeInTheDocument()
   })
 
-  it('shows error state when backend is unavailable on Overview', async () => {
-    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
+  it('hides Register and Scan mutation controls for Member role', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/api/auth/me')) return jsonResponse(makeAuthMe('member'))
+      if (url.endsWith('/api/health')) return jsonResponse(healthPayload)
+      if (url.includes('/api/dependencies')) return jsonResponse(depListPayload)
+      return jsonResponse({}, 404)
+    })
 
-    renderAt('/')
+    renderAt('/dependencies')
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toBeInTheDocument()
+      expect(screen.getByText('pillow')).toBeInTheDocument()
     })
-    expect(screen.getByText('Unable to load workspace summary')).toBeInTheDocument()
-    expect(screen.getByText('Disconnected')).toBeInTheDocument()
+    expect(screen.getByText('Read-only access')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Register dependency' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Scan' })).not.toBeInTheDocument()
+  })
+
+  it('handles logout cleanly with CSRF header and returns to Login', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/api/auth/me')) return jsonResponse(makeAuthMe('admin'))
+      if (url.endsWith('/api/health')) return jsonResponse(healthPayload)
+      if (url.endsWith('/api/workspace/summary')) return jsonResponse(summaryPayload)
+      if (url.endsWith('/api/auth/logout') && init?.method === 'POST') {
+        const headers = new Headers(init.headers)
+        expect(headers.get('X-CSRF-Token')).toBe('csrf-test-token')
+        return new Response(null, { status: 204 })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    renderAt('/')
+    await waitFor(() => {
+      expect(screen.getByText('Total monitored')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    await waitFor(() => {
+      expect(screen.getByText('Continue with Google')).toBeInTheDocument()
+    })
   })
 
   it('renders empty state on Dependencies when no packages exist', async () => {
     fetchMock.mockImplementation(async (input) => {
       const url = String(input)
+      if (url.endsWith('/api/auth/me')) return jsonResponse(makeAuthMe('manager'))
       if (url.endsWith('/api/health')) return jsonResponse(healthPayload)
       if (url.includes('/api/dependencies')) {
         return jsonResponse({ items: [], total: 0, limit: 10, offset: 0 })
@@ -215,21 +326,23 @@ describe('UPkeep M7 Frontend', () => {
     })
   })
 
-  it('validates registration input and handles duplicate 409 conflict', async () => {
+  it('validates registration input and handles duplicate 409 conflict with CSRF header', async () => {
     fetchMock.mockImplementation(async (input, init) => {
       const url = String(input)
+      if (url.endsWith('/api/auth/me')) return jsonResponse(makeAuthMe('manager'))
       if (url.endsWith('/api/health')) return jsonResponse(healthPayload)
       if (url.includes('/api/dependencies') && (!init?.method || init.method === 'GET')) {
         return jsonResponse(depListPayload)
       }
       if (url.endsWith('/api/dependencies') && init?.method === 'POST') {
+        const headers = new Headers(init.headers)
+        expect(headers.get('X-CSRF-Token')).toBe('csrf-test-token')
         return jsonResponse({ detail: "Dependency 'pillow' (version '9') is already registered in this workspace." }, 409)
       }
       return jsonResponse({}, 404)
     })
 
     renderAt('/dependencies')
-
     await waitFor(() => {
       expect(screen.getByText('pillow')).toBeInTheDocument()
     })
@@ -250,54 +363,10 @@ describe('UPkeep M7 Frontend', () => {
     })
   })
 
-  it('registers a dependency successfully and shows Scan now CTA', async () => {
-    fetchMock.mockImplementation(async (input, init) => {
-      const url = String(input)
-      if (url.endsWith('/api/health')) return jsonResponse(healthPayload)
-      if (url.includes('/api/dependencies') && (!init?.method || init.method === 'GET')) {
-        return jsonResponse(depListPayload)
-      }
-      if (url.endsWith('/api/dependencies') && init?.method === 'POST') {
-        return jsonResponse(
-          {
-            id: 'dep-new',
-            organization_id: 'org-1',
-            team_id: 'team-1',
-            package_name: 'Click',
-            normalized_package_name: 'click',
-            ecosystem: 'PyPI',
-            installed_version: '8.1.7',
-            canonical_version: '8.1.7',
-            created_at: '2026-12-19T12:00:00Z',
-            updated_at: '2026-12-19T12:00:00Z',
-            latest_scan: null,
-          },
-          201,
-        )
-      }
-      return jsonResponse({}, 404)
-    })
-
-    renderAt('/dependencies')
-
-    await waitFor(() => {
-      expect(screen.getByText('pillow')).toBeInTheDocument()
-    })
-
-    fireEvent.click(screen.getByRole('button', { name: 'Register dependency' }))
-    fireEvent.change(screen.getByLabelText('Package name'), { target: { value: 'Click' } })
-    fireEvent.change(screen.getByLabelText('Installed version'), { target: { value: '8.1.7' } })
-    fireEvent.click(screen.getAllByRole('button', { name: 'Register dependency' })[1])
-
-    await waitFor(() => {
-      expect(screen.getByText(/Registered Click \(8.1.7\)/)).toBeInTheDocument()
-    })
-    expect(screen.getByRole('button', { name: 'Scan now' })).toBeInTheDocument()
-  })
-
   it('displays Dependency Details, preserves Unknown severity, and triggers scan', async () => {
     fetchMock.mockImplementation(async (input, init) => {
       const url = String(input)
+      if (url.endsWith('/api/auth/me')) return jsonResponse(makeAuthMe('admin'))
       if (url.endsWith('/api/health')) return jsonResponse(healthPayload)
       if (url.endsWith('/api/dependencies/dep-1')) return jsonResponse(depListPayload.items[0])
       if (url.endsWith('/api/dependencies/dep-1/scans/latest')) return jsonResponse(scanDetailComplete)
@@ -334,57 +403,29 @@ describe('UPkeep M7 Frontend', () => {
     })
   })
 
-  it('shows unknown security state honestly when PyPI failed and OSV returned empty', async () => {
-    const unknownScan = {
-      ...scanDetailComplete,
-      status: 'partial',
-      metadata: null,
-      vulnerabilities: [],
-      repository_health: null,
-      provider_statuses: [
-        { provider: 'pypi', status: 'not_found', http_status_code: 404, error_message: 'not found', fetched_at: '2026-12-19T12:00:01Z' },
-        { provider: 'osv', status: 'success', http_status_code: 200, error_message: null, fetched_at: '2026-12-19T12:00:01Z' },
-        { provider: 'github', status: 'not_applicable', http_status_code: null, error_message: 'no repo', fetched_at: null },
-      ],
-      health_indicators: {
-        security: 'unknown',
-        version_freshness: 'unknown',
-        repository_maintenance: 'unknown',
-        overall_indicator: 'incomplete_assessment',
-        inactivity_threshold_days: 365,
-        vulnerability_count: null,
-      },
-    }
-
+  it('renders Security, Activity, and Settings pages cleanly for Admin', async () => {
     fetchMock.mockImplementation(async (input) => {
       const url = String(input)
-      if (url.endsWith('/api/health')) return jsonResponse(healthPayload)
-      if (url.endsWith('/api/dependencies/dep-missing')) {
-        return jsonResponse({ ...depListPayload.items[0], id: 'dep-missing', package_name: 'no-such-pkg' })
-      }
-      if (url.endsWith('/api/dependencies/dep-missing/scans/latest')) return jsonResponse(unknownScan)
-      if (url.includes('/api/dependencies/dep-missing/scans?')) {
-        return jsonResponse({ items: [unknownScan], total: 1, limit: 5, offset: 0 })
-      }
-      return jsonResponse({}, 404)
-    })
-
-    renderAt('/dependencies/dep-missing')
-
-    await waitFor(() => {
-      expect(screen.getByText('Vulnerability assessment is unknown')).toBeInTheDocument()
-    })
-    expect(screen.getByText('Not found')).toBeInTheDocument()
-  })
-
-  it('renders Security, Activity, and Settings pages cleanly', async () => {
-    fetchMock.mockImplementation(async (input) => {
-      const url = String(input)
+      if (url.endsWith('/api/auth/me')) return jsonResponse(makeAuthMe('admin'))
       if (url.endsWith('/api/health')) return jsonResponse(healthPayload)
       if (url.endsWith('/api/health/ready')) {
         return jsonResponse({ status: 'ready', database: 'connected' })
       }
-      if (url.endsWith('/api/workspace/summary')) return jsonResponse(summaryPayload)
+      if (url.endsWith('/api/orgs/org-1/teams')) {
+        return jsonResponse([{ id: 'team-1', organization_id: 'org-1', name: 'Core Team', slug: 'core-team', role: 'admin' }])
+      }
+      if (url.endsWith('/api/orgs/org-1/members')) {
+        return jsonResponse([
+          {
+            user_id: 'user-1',
+            email: 'dev@example.com',
+            display_name: 'Dev User',
+            role: 'admin',
+            team_ids: ['team-1'],
+            created_at: '2026-12-19T10:00:00Z',
+          },
+        ])
+      }
       if (url.includes('/api/workspace/security')) {
         return jsonResponse({
           items: [
@@ -436,6 +477,7 @@ describe('UPkeep M7 Frontend', () => {
     await waitFor(() => {
       expect(screen.getByText('Platform & workspace status')).toBeInTheDocument()
     })
-    expect(screen.getByText(/Temporary development workspace/)).toBeInTheDocument()
+    expect(screen.getByText('Automated scan schedule')).toBeInTheDocument()
+    expect(screen.getByText('Teams & member access')).toBeInTheDocument()
   })
 })

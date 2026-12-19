@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend tests, migrations & audit
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: upkeep_test
+          POSTGRES_USER: upkeep_test_user
+          POSTGRES_PASSWORD: ci_ephemeral_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U upkeep_test_user -d upkeep_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_ENV: test
+      DATABASE_URL: postgresql+psycopg://ci_unused_dev:placeholder@localhost:5432/upkeep_dev
+      TEST_DATABASE_URL: postgresql+psycopg://upkeep_test_user:ci_ephemeral_password@localhost:5432/upkeep_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Install backend dev dependencies
+        run: python -m pip install --upgrade pip && pip install -r backend/requirements-dev.txt pip-audit
+      - name: Run Alembic migrations & drift check against PostgreSQL 18
+        working-directory: backend
+        run: |
+          alembic -x target=test upgrade head
+          alembic -x target=test check
+      - name: Run pytest suite (unit + PostgreSQL + API + auth/RBAC + scheduler)
+        working-directory: backend
+        run: pytest -q
+      - name: Audit runtime and dev Python dependencies
+        run: |
+          pip-audit -r backend/requirements.txt
+          pip-audit -r backend/requirements-dev.txt
+
+  frontend:
+    name: Frontend tests, build & audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Clean install
+        working-directory: frontend
+        run: npm ci
+      - name: Run Vitest suite
+        working-directory: frontend
+        run: npm test -- --run
+      - name: Typecheck & production build
+        working-directory: frontend
+        run: npm run build
+      - name: Audit production and full npm dependencies
+        working-directory: frontend
+        run: |
+          npm audit --omit=dev
+          npm audit
+
+  docker-build:
+    name: Verify container builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build backend image
+        run: docker build -f backend/Dockerfile -t upkeep-backend:ci .
+      - name: Build frontend image
+        run: docker build -f frontend/Dockerfile -t upkeep-frontend:ci .
+
+  secret-check:
+    name: Lightweight secret & tracked-env check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject tracked .env files and common secret patterns
+        run: |
+          if git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$'; then
+            echo "ERROR: Real .env file is tracked by Git!"
+            exit 1
+          fi
+          if git grep -nE 'GOCSPX-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{20,}|-----BEGIN (RSA |EC )?PRIVATE KEY-----' -- ':!.github/workflows/ci.yml'; then
+            echo "ERROR: Potential secret detected in tracked files!"
+            exit 1
+          fi

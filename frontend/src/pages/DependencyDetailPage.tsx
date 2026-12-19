@@ -25,6 +25,7 @@ import {
   SeverityBadge,
 } from '../components/common/StatusBadge'
 import { formatDateTime, formatNumber, safeExternalUrl, shortRepoName } from '../lib/format'
+import { useAuth } from '../context/AuthContext'
 import {
   ApiError,
   fetchDependencyById,
@@ -38,6 +39,7 @@ import type { Dependency, ScanDetail, ScanListResponse } from '../types/dependen
 const HISTORY_PAGE_SIZE = 5
 
 export function DependencyDetailPage() {
+  const { canMutate } = useAuth()
   const { dependencyId } = useParams<{ dependencyId: string }>()
   const [searchParams, setSearchParams] = useSearchParams()
   const selectedScanId = searchParams.get('scan')
@@ -266,19 +268,21 @@ export function DependencyDetailPage() {
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={scanning}
-            onClick={() => void handleRunScan()}
-            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {scanning ? (
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <Play className="h-4 w-4" aria-hidden="true" />
-            )}
-            {scanning ? 'Scanning providers…' : 'Run scan'}
-          </button>
+          {canMutate && (
+            <button
+              type="button"
+              disabled={scanning}
+              onClick={() => void handleRunScan()}
+              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {scanning ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Play className="h-4 w-4" aria-hidden="true" />
+              )}
+              {scanning ? 'Scanning providers…' : 'Run scan'}
+            </button>
+          )}
         </div>
 
         {scanFeedback && (

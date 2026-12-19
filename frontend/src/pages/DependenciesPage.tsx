@@ -11,6 +11,7 @@ import {
   SecurityBadge,
 } from '../components/common/StatusBadge'
 import { RegisterDependencyModal } from '../components/dependencies/RegisterDependencyModal'
+import { useAuth } from '../context/AuthContext'
 import { useApiResource } from '../hooks/useApiResource'
 import { formatDateTime } from '../lib/format'
 import { ApiError, fetchDependencies, triggerDependencyScan } from '../services/api'
@@ -30,6 +31,7 @@ const STATUS_OPTIONS = [
 
 export function DependenciesPage() {
   const navigate = useNavigate()
+  const { canMutate } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const [searchInput, setSearchInput] = useState(searchParams.get('search') ?? '')
   const [offset, setOffset] = useState(0)
@@ -156,14 +158,20 @@ export function DependenciesPage() {
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setModalOpen(true)}
-          className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          Register dependency
-        </button>
+        {canMutate ? (
+          <button
+            type="button"
+            onClick={() => setModalOpen(true)}
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Register dependency
+          </button>
+        ) : (
+          <span className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-500">
+            Read-only access
+          </span>
+        )}
       </div>
 
       {actionMessage && (
@@ -283,19 +291,21 @@ export function DependenciesPage() {
                       </td>
                       <td className="px-5 py-3 text-right">
                         <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={Boolean(scanningId)}
-                            onClick={() => void handleRunScan(dep)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            {isScanning ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                            ) : (
-                              <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                            )}
-                            {isScanning ? 'Scanning…' : 'Scan'}
-                          </button>
+                          {canMutate && (
+                            <button
+                              type="button"
+                              disabled={Boolean(scanningId)}
+                              onClick={() => void handleRunScan(dep)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {isScanning ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                              {isScanning ? 'Scanning…' : 'Scan'}
+                            </button>
+                          )}
                           <Link
                             to={`/dependencies/${dep.id}`}
                             className="rounded-lg px-2 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50"
