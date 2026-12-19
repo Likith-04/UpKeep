@@ -2,7 +2,29 @@
 
 UPkeep V1 uses a straightforward **two-tier architecture** designed to stay maintainable, testable, and easy to explain without distributed infrastructure.
 
-## High-Level Architecture
+## Implemented M1 Component Architecture
+
+As of **M1**, only the frontend foundation, backend foundation, and REST health check are implemented (database and external providers start in M2–M5):
+
+```mermaid
+flowchart LR
+    Browser["User (Browser)\nhttp://localhost:5173"] --> App["App.tsx\n(state: loading | connected | disconnected)"]
+    App --> Layout["AppLayout\nSidebar + Header (StatusIndicator)"]
+    App --> Dash["Dashboard.tsx\nWelcome + Backend Connection + Retry + Empty Workspace"]
+    App --> ApiSvc["services/api.ts\nfetchBackendHealth() + AbortController (5s)"]
+    ApiSvc -->|"GET /api/health\n(CORS: http://localhost:5173)"| FastAPI["FastAPI (app/main.py)\ncreate_app() + Exception Handlers"]
+    FastAPI --> Config["core/config.py\npydantic-settings (Settings)"]
+    FastAPI --> Root["GET /\nRootResponse"]
+    FastAPI --> HealthRoute["api/routes/health.py\nGET /api/health -> HealthResponse"]
+```
+
+### Active M1 Files
+- **Frontend (`frontend/src/`):** `App.tsx`, `main.tsx`, `index.css` (Tailwind v4), `types/health.ts`, `services/api.ts`, `pages/Dashboard.tsx`, `components/layout/{AppLayout,Header,Sidebar}.tsx`, `components/common/{LoadingState,StatusIndicator}.tsx`
+- **Backend (`backend/app/`):** `main.py`, `core/config.py`, `schemas/health.py`, `api/routes/health.py`
+
+---
+
+## Target V1 Architecture (Full Blueprint)
 
 ```mermaid
 flowchart LR

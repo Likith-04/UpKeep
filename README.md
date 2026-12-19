@@ -2,25 +2,26 @@
 
 **UPkeep** is a Team Open-Source Dependency & Security Hub built incrementally for the Progress Software AI Engineering Intern assignment.
 
-V1 delivers an end-to-end dependency monitoring workflow for Python (PyPI) packages, combining data from three independent external providers:
+V1 will deliver an end-to-end dependency monitoring workflow for Python (PyPI) packages, combining data from three independent external providers:
 
-- **PyPI JSON API** — package metadata and upstream repository discovery
-- **OSV.dev API** — known security vulnerabilities for the installed version
-- **GitHub REST API** — upstream repository activity and maintenance signals
+- **PyPI JSON API** — package metadata and upstream repository discovery *(planned M3)*
+- **OSV.dev API** — known security vulnerabilities for the installed version *(planned M4)*
+- **GitHub REST API** — upstream repository activity and maintenance signals *(planned M5)*
 
-> **Current Status:** `M0 — Project inspection and setup` complete (awaiting Git commit/push confirmation). Application code starts in `M1`.
+> **Current Status:** `M1 — Basic application foundation` complete (awaiting Git commit/push confirmation). FastAPI backend and React + TypeScript + Tailwind CSS v4 frontend communicate over `GET /api/health`. Database and provider integrations start in `M2`.
 
 ---
 
 ## V1 Scope
 
 ### Included in V1
-- Register a Python package name and installed version
-- Trigger a synchronous backend scan across PyPI, OSV.dev, and GitHub
-- Persist **raw provider responses** separately from **normalized application data** in PostgreSQL (Supabase PostgreSQL, managed via Alembic migrations)
-- Preserve partial scan results when one or more external providers fail (never treat missing data as clean/healthy)
-- Compute transparent, heuristic dependency health indicators
-- Display results, provider statuses, and scan history in a React + TypeScript dashboard
+- Basic React + TypeScript + Vite dashboard connected to FastAPI *(M1 — done)*
+- Register a Python package name and installed version *(M2+)*
+- Trigger a synchronous backend scan across PyPI, OSV.dev, and GitHub *(M3–M6)*
+- Persist **raw provider responses** separately from **normalized application data** in PostgreSQL (Supabase PostgreSQL, managed via Alembic migrations) *(M2–M6)*
+- Preserve partial scan results when one or more external providers fail *(M3–M6)*
+- Compute transparent, heuristic dependency health indicators *(M6)*
+- Display results, provider statuses, and scan history in the dashboard *(M7)*
 
 ### Explicitly Out of Scope for V1
 - Authentication, organizations, teams, and RBAC roles
@@ -30,42 +31,99 @@ V1 delivers an end-to-end dependency monitoring workflow for Python (PyPI) packa
 
 ---
 
-## Planned Technology Stack
+## Technology Stack
 
-| Layer | Technology |
-| --- | --- |
-| Frontend | React, TypeScript, Vite, Tailwind CSS, shadcn/ui (selective), Lucide icons |
-| Backend | Python 3.12, FastAPI, Pydantic, SQLAlchemy, httpx |
-| Database | PostgreSQL (Supabase PostgreSQL) + Alembic migrations |
-| Testing | pytest (backend), Vitest + React Testing Library (frontend) |
-| Version Control | Git + GitHub (milestone-by-milestone commits) |
+| Layer | Implemented in M1 | Planned Later (M2–M7) |
+| --- | --- | --- |
+| Frontend | React 19, TypeScript 5.8, Vite 6, Tailwind CSS v4 (`@tailwindcss/vite`), Lucide React | Selective shadcn/ui components if needed |
+| Backend | Python 3.12, FastAPI, Uvicorn, Pydantic v2, `pydantic-settings` | SQLAlchemy, Alembic, `httpx` provider clients |
+| Database | — | PostgreSQL (Supabase PostgreSQL) + Alembic |
+| Testing | `pytest` + `TestClient`, Vitest + React Testing Library + `jsdom` | Mocked provider/workflow integration tests |
+| Version Control | Git + GitHub (`main` tracking `origin/main`) | Milestone-gated commits |
 
 ---
 
-## Repository Structure
+## Local Development Setup
+
+Run the backend and frontend in **two separate terminals**.
+
+### Terminal 1 — Backend (`http://localhost:8000`)
+
+```bash
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+uvicorn app.main:app --reload --port 8000
+```
+
+Endpoints (M1):
+- Root: `http://localhost:8000/`
+- Health check: `http://localhost:8000/api/health`
+- OpenAPI docs: `http://localhost:8000/docs`
+
+Run backend tests:
+```bash
+cd backend
+source .venv/bin/activate
+pytest -v
+```
+
+### Terminal 2 — Frontend (`http://localhost:5173`)
+
+```bash
+cd frontend
+npm install
+cp .env.example .env
+npm run dev
+```
+
+Frontend verification commands:
+```bash
+cd frontend
+npm test            # Vitest + React Testing Library
+npm run typecheck   # TypeScript check (tsc -b --noEmit)
+npm run build       # TypeScript check + Vite production build
+```
+
+---
+
+## Repository Structure (as of M1)
 
 ```text
 UpKeep/
-├── frontend/src/
-│   ├── components/
-│   ├── pages/
-│   ├── services/
-│   ├── hooks/
-│   ├── types/
-│   └── lib/
+├── frontend/
+│   ├── src/
+│   │   ├── components/
+│   │   │   ├── common/{LoadingState,StatusIndicator}.tsx
+│   │   │   └── layout/{AppLayout,Header,Sidebar}.tsx
+│   │   ├── pages/Dashboard.tsx
+│   │   ├── services/{api.ts,api.test.ts}
+│   │   ├── types/health.ts
+│   │   ├── test/setup.ts
+│   │   ├── hooks/          (reserved)
+│   │   ├── lib/            (reserved)
+│   │   ├── App.tsx
+│   │   ├── App.test.tsx
+│   │   ├── index.css
+│   │   └── main.tsx
+│   ├── .env.example
+│   ├── package.json
+│   └── vite.config.ts
 ├── backend/
 │   ├── app/
-│   │   ├── api/routes/
-│   │   ├── core/
-│   │   ├── database/
-│   │   ├── models/
-│   │   ├── schemas/
-│   │   ├── repositories/
-│   │   └── services/providers/
-│   ├── tests/
-│   └── .env.example
-├── database/
-│   └── migrations/
+│   │   ├── api/routes/health.py
+│   │   ├── core/config.py
+│   │   ├── schemas/health.py
+│   │   ├── main.py
+│   │   └── {database,models,repositories,services/providers}/ (reserved)
+│   ├── tests/{conftest.py,test_health.py}
+│   ├── .env.example
+│   ├── pyproject.toml
+│   ├── requirements.txt
+│   └── README.md
+├── database/migrations/    (reserved for M2)
 ├── docs/
 │   ├── architecture.md
 │   ├── workflow.md
@@ -75,29 +133,12 @@ UpKeep/
 └── README.md
 ```
 
-> Note: The workspace directory is named `UpKeep` on disk; the product name is **UPkeep**.
-
----
-
-## Development Prerequisites
-
-Verified locally during M0:
-- Python `3.12.10` (`pip3` and `uv` available)
-- Node.js `v24.13.0` (`npm 11.6.2`)
-- Git `2.54.0`
-- PostgreSQL client `psql 18.4`
-
-External setup needed before `M2` / live integration checks:
-- A PostgreSQL database URL (Supabase PostgreSQL project or local PostgreSQL instance) for `DATABASE_URL`
-- Optional: a GitHub Personal Access Token (`GITHUB_TOKEN`, read-only public access) to avoid unauthenticated rate limits (60 req/hr)
-- A GitHub remote repository and configured Git identity (`user.name` / `user.email`)
-
 ---
 
 ## V1 Milestone Roadmap
 
-- [x] **M0** — Project inspection and setup *(current checkpoint)*
-- [ ] **M1** — Basic application foundation (Vite React + FastAPI + health check)
+- [x] **M0** — Project inspection and setup *(pushed: `dc8775b`)*
+- [x] **M1** — Basic application foundation *(current checkpoint)*
 - [ ] **M2** — Database foundation (PostgreSQL, SQLAlchemy models, Alembic migrations)
 - [ ] **M3** — PyPI integration
 - [ ] **M4** — OSV.dev integration
@@ -114,3 +155,4 @@ External setup needed before `M2` / live integration checks:
 - [Workflow](docs/workflow.md)
 - [Evaluation & Test Tracking](docs/evaluation.md)
 - [Technical Decision Log](UPkeep_DECISION_LOG.md)
+- [Backend Setup Notes](backend/README.md)
