@@ -91,7 +91,7 @@ def sanitize_redirect_path(path: str | None) -> str:
     """Allow only single-leading-slash relative paths to prevent open redirects."""
     if not path or not path.startswith("/") or path.startswith("//"):
         return "/"
-    if "\\" in path or "://" in path:
+    if "\\" in path or "://" in path or any(ord(ch) < 32 for ch in path):
         return "/"
     return path[:255]
 

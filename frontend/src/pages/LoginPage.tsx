@@ -178,9 +178,19 @@ export function LoginPage({ sessionMessage }: LoginPageProps) {
           </div>
         )}
 
-        <p className="mt-5 text-center text-[11px] leading-relaxed text-slate-400">
-          UPkeep uses Google OpenID Connect with minimal scopes (<code>openid</code>,{' '}
-          <code>email</code>, <code>profile</code>) and opaque HttpOnly server-side sessions.
+        <p className="mt-5 text-center text-[11px] leading-relaxed text-slate-500">
+          UPkeep is an open-source dependency monitoring demo project by Likith Raj H (Progress
+          Software AI Engineering Intern assignment). Demo Access accepts only issued sandbox
+          credentials — never enter your personal Google password in this form.{' '}
+          <a
+            href="https://github.com/Likith-04/UpKeep"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-blue-700 hover:underline"
+          >
+            View source on GitHub
+          </a>
+          .
         </p>
       </div>
     </div>
