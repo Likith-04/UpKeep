@@ -578,7 +578,11 @@ describe('UPkeep M8–M9 Authenticated Frontend', () => {
     expect(screen.getByText('Automated scan schedule')).toBeInTheDocument()
     expect(screen.getByText('Teams & member access')).toBeInTheDocument()
     expect(screen.getByText('Team join codes')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Promote to Manager' })).toBeInTheDocument()
+    // Wait for async loadAdminData() to populate the member table rows.
+    expect(await screen.findByText('member@example.com')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('button', { name: 'Promote to Manager' }),
+    ).toBeInTheDocument()
     // Admin role must NOT be selectable in direct add dropdown
     const roleSelect = screen.getByLabelText('Member role')
     expect(roleSelect).not.toHaveTextContent('Admin')

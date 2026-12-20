@@ -16,20 +16,20 @@ jobs:
       postgres:
         image: postgres:18
         env:
-          POSTGRES_DB: upkeep_test
-          POSTGRES_USER: upkeep_test_user
-          POSTGRES_PASSWORD: ci_ephemeral_password
+          POSTGRES_DB: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_bootstrap_password
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U upkeep_test_user -d upkeep_test"
+          --health-cmd "pg_isready -U postgres -d postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
       APP_ENV: test
-      DATABASE_URL: postgresql+psycopg://ci_unused_dev:placeholder@localhost:5432/upkeep_dev
-      TEST_DATABASE_URL: postgresql+psycopg://upkeep_test_user:ci_ephemeral_password@localhost:5432/upkeep_test
+      DATABASE_URL: postgresql+psycopg://upkeep_dev_user:ci_dev_ephemeral_pw@localhost:5432/upkeep_dev
+      TEST_DATABASE_URL: postgresql+psycopg://upkeep_test_user:ci_test_ephemeral_pw@localhost:5432/upkeep_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,12 +39,55 @@ jobs:
           cache-dependency-path: backend/requirements*.txt
       - name: Install backend dev dependencies
         run: python -m pip install --upgrade pip && pip install -r backend/requirements-dev.txt pip-audit
+      - name: Create restricted least-privilege roles and isolated databases
+        run: |
+          python - <<'PY'
+          import psycopg
+
+          with psycopg.connect(
+              "postgresql://postgres:ci_bootstrap_password@localhost:5432/postgres",
+              autocommit=True,
+          ) as conn:
+              conn.execute(
+                  """
+                  CREATE ROLE upkeep_dev_user
+                      WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT
+                      PASSWORD 'ci_dev_ephemeral_pw';
+                  """
+              )
+              conn.execute(
+                  """
+                  CREATE ROLE upkeep_test_user
+                      WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT
+                      PASSWORD 'ci_test_ephemeral_pw';
+                  """
+              )
+              conn.execute("CREATE DATABASE upkeep_dev OWNER upkeep_dev_user;")
+              conn.execute("CREATE DATABASE upkeep_test OWNER upkeep_test_user;")
+              conn.execute("REVOKE ALL ON DATABASE upkeep_dev FROM PUBLIC;")
+              conn.execute("REVOKE ALL ON DATABASE upkeep_test FROM PUBLIC;")
+
+          # Confirm restricted identity & attributes before running migrations/tests.
+          with psycopg.connect(
+              "postgresql://upkeep_test_user:ci_test_ephemeral_pw@localhost:5432/upkeep_test",
+          ) as conn:
+              db, user = conn.execute("SELECT current_database(), current_user").fetchone()
+              attrs = conn.execute(
+                  """
+                  SELECT rolsuper, rolcreatedb, rolcreaterole, rolbypassrls, rolinherit
+                  FROM pg_roles WHERE rolname = current_user
+                  """
+              ).fetchone()
+              print(f"Verified CI target: db={db} user={user} attrs={attrs}")
+              assert (db, user) == ("upkeep_test", "upkeep_test_user")
+              assert attrs == (False, False, False, False, False), f"Unexpected privileges: {attrs}"
+          PY
       - name: Run Alembic migrations & drift check against PostgreSQL 18
         working-directory: backend
         run: |
           alembic -x target=test upgrade head
           alembic -x target=test check
-      - name: Run pytest suite (unit + PostgreSQL + API + auth/RBAC + scheduler)
+      - name: Run pytest suite (unit + PostgreSQL + API + auth/RBAC + scheduler + demo)
         working-directory: backend
         run: pytest -q
       - name: Audit runtime and dev Python dependencies
@@ -94,7 +137,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Reject tracked .env files and common secret patterns
         run: |
-          if git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$'; then
+          if git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$' | grep -v '\.env\.demo\.example$'; then
             echo "ERROR: Real .env file is tracked by Git!"
             exit 1
           fi

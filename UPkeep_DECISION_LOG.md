@@ -929,3 +929,21 @@ This log records meaningful architectural, technical, security, database, API, t
 - **Trade-offs and Limitations:** Shared assessor accounts cannot distinguish individual assessors in audit logs; production demo passwords must be rotated/provisioned via Secret Manager / Cloud Run Job and disabled after the 14-day assessment window.
 - **Validation Performed:** `backend/tests/test_demo_auth.py` (idempotent provisioning, weak-password rejection, Argon2id verification, all 7 logins, cross-origin login CSRF `403`, CSRF enforcement, Admin/Manager/Member RBAC, cross-sandbox isolation, live disable invalidating active sessions, 6-thread concurrent rate-limit test) + `frontend/src/App.test.tsx`.
 - **Status:** Final
+
+---
+
+## DEC-049 — Least-Privilege CI PostgreSQL Bootstrap & Async RTL Test Stabilization
+
+- **Date:** 2026-12-20
+- **Development Milestone:** M10.3 — Resolve confirmed GitHub Actions CI failures
+- **Problem or Context:** GitHub Actions failed on two checks: (1) `test_database_role_is_least_privilege` saw `rolsuper=True` because `.github/workflows/ci.yml` passed `upkeep_test_user` as `POSTGRES_USER` (which the official PostgreSQL Docker image creates as a bootstrap superuser); (2) `App.test.tsx` queried `screen.getByRole('button', { name: 'Promote to Manager' })` synchronously before `SettingsPage`'s async `loadAdminData()` resolved.
+- **Options Considered:**
+  1. Skip/weaken `test_database_role_is_least_privilege` in CI and add `setTimeout` sleeps in `App.test.tsx`.
+  2. Bootstrap the CI `postgres:18` service as `postgres`, create explicit least-privilege `upkeep_dev_user` / `upkeep_test_user` (`LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT`) and isolated databases with `PUBLIC` revoked via `psycopg(..., autocommit=True)`, assert `pg_roles` attributes before running Alembic/pytest, and switch `App.test.tsx` to `await screen.findByText('member@example.com')` + `await screen.findByRole('button', { name: 'Promote to Manager' })`.
+- **Final Decision:** Option 2. Also caught a `.one()` vs `.fetchone()` cursor bug inside the new CI snippet via an isolated local Linux `postgres:18` container repro before pushing.
+- **Why the Decision Was Selected:** Matches real production least-privilege discipline (also noted in `deploy.yml` for Cloud SQL), keeps every security test intact, and eliminates timing races without arbitrary sleeps.
+- **Alternatives Rejected and Why:**
+  - *Weakening tests / sleeps:* Masks real privilege misconfigurations and causes flaky CI.
+- **Trade-offs and Limitations:** Local passing runs do not guarantee reproducible CI — isolated container reproduction caught the exact difference between macOS native Postgres setup and GitHub Actions' `postgres:18` bootstrap behavior.
+- **Validation Performed:** Isolated Linux `postgres:18` + `upkeep-backend` repro container, 5 consecutive Vitest runs, `tsc -b --noEmit && vite build`, `npm audit`, `pip-audit`, and `git diff --check`.
+- **Status:** Final

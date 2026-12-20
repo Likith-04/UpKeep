@@ -2,6 +2,8 @@ name: Deploy to Google Cloud (Guarded)
 
 # Prepared for the GCP deployment milestone using Workload Identity Federation (NO JSON keys).
 # Remains inert until repository variable GCP_DEPLOY_ENABLED is explicitly set to 'true'.
+# NOTE (M10.3): Secret Manager DATABASE_URL must use a dedicated least-privilege PostgreSQL role
+# (NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOBYPASSRLS, NOINHERIT), never the Cloud SQL bootstrap user.
 
 on:
   workflow_dispatch:
