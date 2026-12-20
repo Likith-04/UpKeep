@@ -1,6 +1,7 @@
-# UPkeep Deployment Guide (Google Cloud — M11 Prepared, Not Provisioned)
+# UPkeep Deployment Guide (Google Cloud — M11 Deployed)
 
-> **Status:** Prepared and locally container-verified. **No Google Cloud resources have been provisioned or deployed yet.** Awaiting approval of configuration and estimated costs.
+> **Status:** **LIVE** at `https://upkeep-408516373258.asia-south1.run.app` (revision `upkeep-00002-4hz`, commit `6bca5f7`).
+> **Note:** GitHub Actions WIF automated deployment stays inert until repo variables/secrets below are configured in GitHub Settings.
 
 ## Target Production Architecture (Single Cloud Run Origin — `DEC-047`, `DEC-050`)
 
