@@ -363,18 +363,18 @@ def test_demo_expiry_disable_rotation_and_concurrent_rate_limit(
     def bad_attempt(_i: int) -> str:
         with factory() as ws:
             try:
-                with (
-                    patch.object(settings, "DEMO_LOGIN_ENABLED", True),
-                    patch.object(settings, "DEMO_LOGIN_MAX_ATTEMPTS_PER_EMAIL", 5),
-                ):
-                    authenticate_demo_user(ws, email="admin@upkeep.demo", password="wrong", source_ip="10.0.0.1")
+                authenticate_demo_user(ws, email="admin@upkeep.demo", password="wrong", source_ip="10.0.0.1")
                 return "ok"
             except DemoAuthenticationError:
                 return "401"
             except DemoRateLimitedError:
                 return "429"
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with (
+        patch.object(settings, "DEMO_LOGIN_ENABLED", True),
+        patch.object(settings, "DEMO_LOGIN_MAX_ATTEMPTS_PER_EMAIL", 5),
+        ThreadPoolExecutor(max_workers=6) as pool,
+    ):
         outcomes = list(pool.map(bad_attempt, range(8)))
     assert outcomes.count("401") <= 5
     assert outcomes.count("429") >= 3

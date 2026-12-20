@@ -1,13 +1,15 @@
-name: Deploy to Google Cloud (Guarded)
+name: Deploy to Google Cloud (Single-Origin Cloud Run)
 
-# Prepared for the GCP deployment milestone using Workload Identity Federation (NO JSON keys).
+# Single-origin production deployment using Workload Identity Federation (NO JSON keys).
 # Remains inert until repository variable GCP_DEPLOY_ENABLED is explicitly set to 'true'.
-# NOTE (M10.3): Secret Manager DATABASE_URL must use a dedicated least-privilege PostgreSQL role
-# (NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOBYPASSRLS, NOINHERIT), never the Cloud SQL bootstrap user.
+# Secret Manager DATABASE_URL must use a dedicated least-privilege PostgreSQL role
+# (NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOBYPASSRLS, NOINHERIT).
 
 on:
   workflow_dispatch:
-  push:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
     branches: [main]
 
 permissions:
@@ -16,20 +18,24 @@ permissions:
 
 jobs:
   deploy:
-    name: Build, migrate & deploy
-    if: vars.GCP_DEPLOY_ENABLED == 'true'
+    name: Build, migrate, deploy & smoke test
+    if: >-
+      vars.GCP_DEPLOY_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     env:
-      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-      GCP_REGION: ${{ vars.GCP_REGION }}
-      ARTIFACT_REPO: ${{ vars.ARTIFACT_REPO }}
-      CLOUD_RUN_SERVICE: ${{ vars.CLOUD_RUN_SERVICE }}
-      MIGRATION_JOB: ${{ vars.MIGRATION_JOB }}
+      GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID || 'causal-block-518214-t8' }}
+      GCP_REGION: ${{ vars.GCP_REGION || 'asia-south1' }}
+      ARTIFACT_REPO: ${{ vars.ARTIFACT_REPO || 'upkeep' }}
+      CLOUD_RUN_SERVICE: ${{ vars.CLOUD_RUN_SERVICE || 'upkeep' }}
+      MIGRATION_JOB: ${{ vars.MIGRATION_JOB || 'upkeep-migrate' }}
       CLOUD_SQL_INSTANCE: ${{ vars.CLOUD_SQL_INSTANCE }}
-      FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
-      API_PUBLIC_URL: ${{ vars.API_PUBLIC_URL }}
+      RUNTIME_SERVICE_ACCOUNT: ${{ vars.RUNTIME_SERVICE_ACCOUNT }}
+      DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
 
       - name: Authenticate to Google Cloud via Workload Identity Federation
         uses: google-github-actions/auth@v2
@@ -41,47 +47,53 @@ jobs:
         uses: google-github-actions/setup-gcloud@v2
       - run: gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
 
-      - name: Build and push backend image (linux/amd64)
+      - name: Build and push single-origin image (linux/amd64)
         run: |
-          IMAGE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${ARTIFACT_REPO}/upkeep-backend:${GITHUB_SHA}"
-          docker buildx build --platform linux/amd64 -f backend/Dockerfile -t "$IMAGE" --push .
-          echo "BACKEND_IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          IMAGE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${ARTIFACT_REPO}/upkeep:${DEPLOY_SHA}"
+          docker buildx build --platform linux/amd64 -f Dockerfile -t "$IMAGE" --push .
+          echo "APP_IMAGE=$IMAGE" >> "$GITHUB_ENV"
 
       - name: Update and execute Alembic migration Cloud Run Job
         run: |
           gcloud run jobs update "${MIGRATION_JOB}" \
-            --image="${BACKEND_IMAGE}" \
+            --image="${APP_IMAGE}" \
             --region="${GCP_REGION}" \
             --set-cloudsql-instances="${CLOUD_SQL_INSTANCE}"
           gcloud run jobs execute "${MIGRATION_JOB}" --region="${GCP_REGION}" --wait
 
-      - name: Deploy FastAPI backend to Cloud Run
+      - name: Deploy single-origin UPkeep service to Cloud Run
         run: |
+          SECRETS="DATABASE_URL=DATABASE_URL:latest,GOOGLE_CLIENT_ID=GOOGLE_CLIENT_ID:latest,GOOGLE_CLIENT_SECRET=GOOGLE_CLIENT_SECRET:latest,SESSION_SECRET=SESSION_SECRET:latest,SCHEDULER_SECRET=SCHEDULER_SECRET:latest"
+          if [ "${{ vars.HAS_GITHUB_TOKEN_SECRET }}" = "true" ]; then
+            SECRETS="${SECRETS},GITHUB_TOKEN=GITHUB_TOKEN:latest"
+          fi
+          ENV_VARS="APP_ENV=production,DB_POOL_SIZE=3,DB_MAX_OVERFLOW=2,STATIC_DIR=/workspace/frontend/dist,DEMO_LOGIN_ENABLED=${{ vars.DEMO_LOGIN_ENABLED || 'false' }}"
+          if [ -n "${{ vars.PUBLIC_ORIGIN }}" ]; then
+            ENV_VARS="${ENV_VARS},FRONTEND_URL=${{ vars.PUBLIC_ORIGIN }},GOOGLE_REDIRECT_URI=${{ vars.PUBLIC_ORIGIN }}/api/auth/google/callback,BACKEND_CORS_ORIGINS=${{ vars.PUBLIC_ORIGIN }}"
+          fi
           gcloud run deploy "${CLOUD_RUN_SERVICE}" \
-            --image="${BACKEND_IMAGE}" \
+            --image="${APP_IMAGE}" \
             --region="${GCP_REGION}" \
+            --service-account="${RUNTIME_SERVICE_ACCOUNT}" \
             --set-cloudsql-instances="${CLOUD_SQL_INSTANCE}" \
-            --set-env-vars="APP_ENV=production" \
-            --set-secrets="DATABASE_URL=DATABASE_URL:latest,GOOGLE_CLIENT_ID=GOOGLE_CLIENT_ID:latest,GOOGLE_CLIENT_SECRET=GOOGLE_CLIENT_SECRET:latest,SESSION_SECRET=SESSION_SECRET:latest,SCHEDULER_SECRET=SCHEDULER_SECRET:latest,GITHUB_TOKEN=GITHUB_TOKEN:latest" \
+            --cpu=1 \
+            --memory=1Gi \
+            --concurrency=10 \
+            --min-instances=0 \
+            --max-instances=3 \
+            --port=8080 \
+            --set-env-vars="${ENV_VARS}" \
+            --set-secrets="${SECRETS}" \
             --allow-unauthenticated
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Build frontend (same-origin /api rewrite via Firebase Hosting -> Cloud Run)
-        working-directory: frontend
-        env:
-          # Empty string routes /api/** through Firebase Hosting's same-origin rewrite to Cloud Run
-          # so HttpOnly SameSite=Lax Secure session cookies work cleanly in all browsers.
-          VITE_API_BASE_URL: ""
-        run: npm ci && npm run build
-
-      - name: Deploy frontend to Firebase Hosting
-        uses: FirebaseExtended/action-hosting-deploy@v0
-        with:
-          projectId: ${{ vars.FIREBASE_PROJECT_ID }}
-          channelId: live
-          entryPoint: frontend
+      - name: Post-deployment smoke checks
+        run: |
+          URL="$(gcloud run services describe "${CLOUD_RUN_SERVICE}" --region="${GCP_REGION}" --format='value(status.url)')"
+          echo "Deployed URL: ${URL}"
+          curl -fsS "${URL}/api/health"
+          curl -fsS "${URL}/api/health/ready"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "${URL}/")" = "200"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "${URL}/dependencies/smoke-check")" = "200"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "${URL}/api/nonexistent-route")" = "404"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "${URL}/api/dependencies")" = "401"
+          echo "Post-deployment smoke checks passed."

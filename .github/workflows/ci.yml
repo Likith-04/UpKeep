@@ -125,6 +125,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Build single-origin production image
+        run: docker build -f Dockerfile -t upkeep-prod:ci .
       - name: Build backend image
         run: docker build -f backend/Dockerfile -t upkeep-backend:ci .
       - name: Build frontend image

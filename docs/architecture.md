@@ -58,12 +58,11 @@ erDiagram
 
 ---
 
-## Planned Production Architecture (Google Cloud — Not Yet Provisioned)
+## Production Architecture (Google Cloud — Prepared in M11, Not Yet Provisioned)
 
-> **Cookie note (`DEC-046`):** Firebase Hosting strips all cookies except `__session` on rewrites to Cloud Run. Before provisioning, choose either **(a)** single Cloud Run origin serving SPA + API *(recommended)* or **(b)** Firebase Hosting rewrite with `SESSION_COOKIE_NAME=__session` + `Cache-Control: private, no-store`.
+Single-origin HTTPS deployment per `DEC-047` and `DEC-050` (eliminates Firebase Hosting cookie stripping from `DEC-046`):
 
-- Cloud Run (`linux/amd64`, non-root, `PORT=8000`, `--no-access-log`)
-- Cloud SQL for PostgreSQL 18 (Unix socket connector, conservative pool limits)
-- Dedicated Cloud Run Migration Job (`alembic upgrade head`)
-- Artifact Registry, Secret Manager, Cloud Scheduler, Cloud Logging & Monitoring
-- GitHub Actions CI + WIF-guarded `deploy.yml`
+- **Single-Origin Cloud Run (`Dockerfile`):** 3-stage build (`node:22-alpine` builds SPA with `VITE_API_BASE_URL=""` → `python:3.12-slim` runtime-only venv → non-root `uid=999(upkeep)` serving FastAPI + `STATIC_DIR=/workspace/frontend/dist`, `PORT=8080`, `--no-access-log`, `linux/amd64`).
+- **Routing & Security Headers:** FastAPI serves `/` and React Router deep links via `index.html`, caches `/assets/*` as `public, max-age=31536000, immutable`, strictly preserves JSON `404` for `/api` and `/api/*`, blocks path traversal via `is_relative_to(static_root)`, and adds `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Cache-Control: no-store` on `/api/*`.
+- **Database:** Cloud SQL for PostgreSQL 18 Enterprise (`db-f1-micro` single-zone, 10 GB SSD, no HA/replicas) via Unix socket connector (`--set-cloudsql-instances`), conservative pooling (`DB_POOL_SIZE=3`, `DB_MAX_OVERFLOW=2`, `max-instances=3` → peak `15` connections).
+- **Jobs, Secrets & CI/CD:** Dedicated Cloud Run Jobs (`alembic upgrade head`, `cli_demo provision --production`), Artifact Registry, Secret Manager (separate web-service vs provisioning-job secrets), Cloud Scheduler (`X-Scheduler-Secret`), Cloud Logging/Monitoring, and GitHub Actions WIF (`.github/workflows/deploy.yml`).

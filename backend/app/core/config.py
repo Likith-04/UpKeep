@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     APP_NAME: str = "UPkeep API"
     APP_VERSION: str = "0.2.0"
     APP_ENV: str = "development"
+    # Optional path to built React SPA (set in single-origin production Dockerfile).
+    STATIC_DIR: str | None = None
     BACKEND_CORS_ORIGINS: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
     ]

@@ -947,3 +947,24 @@ This log records meaningful architectural, technical, security, database, API, t
 - **Trade-offs and Limitations:** Local passing runs do not guarantee reproducible CI — isolated container reproduction caught the exact difference between macOS native Postgres setup and GitHub Actions' `postgres:18` bootstrap behavior.
 - **Validation Performed:** Isolated Linux `postgres:18` + `upkeep-backend` repro container, 5 consecutive Vitest runs, `tsc -b --noEmit && vite build`, `npm audit`, `pip-audit`, and `git diff --check`.
 - **Status:** Final
+
+---
+
+## DEC-050 — Single-Origin FastAPI SPA Serving, Production Multi-Stage Dockerfile & Cloud SQL `db-f1-micro` Plan
+
+- **Date:** 2026-12-20
+- **Development Milestone:** M11 — Production deployment preparation on Google Cloud
+- **Problem or Context:** Following `DEC-047`, M11 requires a single-origin production container for Google Cloud Run (`causal-block-518214-t8`, `asia-south1`) that serves both the React SPA and FastAPI API over one HTTPS origin, preserves API JSON `404` responses, runs non-root on `PORT`, prevents cookie/CSRF issues, and stays cost-effective on Free Trial promotional credits (`₹27,732.38`).
+- **Options Considered:**
+  1. Run Nginx + Uvicorn together inside one container (two processes, supervisord/entrypoint complexity).
+  2. Serve compiled Vite static assets (`STATIC_DIR=/workspace/frontend/dist`) directly from FastAPI inside a 3-stage root `Dockerfile` (`node:22-alpine` → `python:3.12-slim` builder → `python:3.12-slim` non-root runtime), paired with Cloud SQL PostgreSQL 18 Enterprise `db-f1-micro` (single-zone, 10 GB SSD, no HA, no replicas).
+- **Final Decision:** Option 2. `STATIC_DIR` defaults to `None` so local development, unit tests, and Docker Compose keep identical behavior. When set, FastAPI serves `/` and deep links via `index.html` (`no-cache`), `/assets/*` with `immutable`, strictly returns JSON `404` for `/api` and `/api/*`, blocks traversal with `is_relative_to(static_root)`, and adds `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, and `Cache-Control: no-store` on `/api/*`. Also fixed a thread-unsafe `patch.object` placement in `tests/test_demo_auth.py` and added missing `FRONTEND_URL`/`GOOGLE_REDIRECT_URI`/`BACKEND_CORS_ORIGINS`/`DEMO_LOGIN_ENABLED` wiring in `.github/workflows/deploy.yml` (plus optional `GITHUB_TOKEN` secret handling).
+- **Why the Decision Was Selected:** Single-process container simplifies Cloud Run lifecycle and logging (`--no-access-log`), produces a compact image (`378MB` disk / `81.8MB` compressed), keeps zero dev dependencies or `.env*` files, and keeps `upkeep_session` (`HttpOnly; SameSite=Lax; Secure`) working natively without CORS or CDN cookie stripping.
+- **Alternatives Rejected and Why:**
+  - *Nginx + Uvicorn in one container:* Unnecessary multi-process complexity for ~3,000-user scale.
+  - *Firebase Hosting + Cloud Run:* Cookie-stripping hazard (`DEC-046`).
+  - *Cloud SQL Enterprise Plus 30-day showcase:* Oversized (8 vCPU / 64 GB); `db-f1-micro` Enterprise draws minimally from the 90-day promotional credit.
+- **Trade-offs and Limitations:** Argon2id (`memory_cost=65536` = 64 MiB/concurrent login) shares the Cloud Run container memory budget; approved production sizing uses `1Gi` RAM with `--concurrency=10` (10 × 64 MiB worst-case bursts fit comfortably alongside ~140 MiB Python RSS) and `min=0, max=3`. `db-f1-micro` is single-zone with no HA (acceptable for assessment; upgrade to `db-g1-small`+ for sustained production).
+- **Budget & Cost Guard:** Existing `UPkeep-Deployment-Budget` (`fa865a48-2cbb-4a1e-b9d3-3cd6e1f8605a`) updated to `2000 INR` with `EXCLUDE_ALL_CREDITS`, scoped to `projects/408516373258`, with actual-spend alerts at `25%`, `50%`, `75%`, `90%`, and `100%`.
+- **Validation Performed:** `backend/.venv/bin/pytest -q` (`121 passed, 3 warnings`), `frontend` Vitest (`15 passed`), `tsc -b --noEmit && vite build`, `npm audit` (`0` vulns), `pip-audit` (`No known vulnerabilities found` for runtime & dev), `docker build -f Dockerfile -t upkeep-prod:local .`, non-root/no-pytest/no-env inspection, standalone `PORT=9090` smoke tests (SPA, deep link, immutable assets, JSON `404`, traversal `404`, security headers), and DB-backed `APP_ENV=production` smoke tests (`/api/health/ready` `200`, `/api/dependencies` `401`, `/api/auth/me` `401`, evil-Origin demo login `403`).
+- **Status:** Prepared (awaiting user approval before commit, push, GCP provisioning, or deploy)
