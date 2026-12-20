@@ -68,6 +68,7 @@ function AuthenticatedShell() {
           path="/settings"
           element={<SettingsPage connectionState={connectionState} health={health} />}
         />
+        <Route path="/onboarding" element={<OnboardingPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </AppLayout>

@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react'
 import {
+  demoLoginRequest,
   fetchCurrentAuth,
   logoutSession,
   setCsrfToken,
@@ -34,6 +35,7 @@ interface AuthContextValue {
   workspaceVersion: number
   authError: string | null
   refreshAuth: () => Promise<void>
+  loginWithDemo: (email: string, password: string) => Promise<void>
   logout: () => Promise<void>
   switchWorkspace: (organizationId: string, teamId: string) => Promise<void>
 }
@@ -86,6 +88,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => setUnauthorizedHandler(null)
   }, [clearAuth, refreshAuth])
 
+  const loginWithDemo = useCallback(async (email: string, password: string) => {
+    const me = await demoLoginRequest(email, password)
+    setUser(me.user)
+    setActiveWorkspace(me.active_workspace)
+    setOrganizations(me.organizations)
+    setGoogleOAuthConfigured(me.google_oauth_configured)
+    setAuthError(null)
+    setStatus('authenticated')
+    setWorkspaceVersion((v) => v + 1)
+  }, [])
+
   const logout = useCallback(async () => {
     try {
       await logoutSession()
@@ -121,6 +134,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         workspaceVersion,
         authError,
         refreshAuth,
+        loginWithDemo,
         logout,
         switchWorkspace,
       }}

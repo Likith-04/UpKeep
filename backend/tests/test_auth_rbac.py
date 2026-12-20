@@ -287,11 +287,19 @@ def test_rbac_admin_manager_member_and_cross_team_isolation(auth_session: Sessio
         ).status_code
         == 403
     )
-    # Privilege escalation blocked
+    # Privilege escalation blocked (admin role rejected by schema 422; manager denied 403 for member/manager)
     assert (
         mgr_client.post(
             f"/api/orgs/{org_a.id}/members",
             json={"email": mgr_user.email, "role": "admin", "team_ids": [str(team_a1.id)]},
+            headers=mgr_csrf,
+        ).status_code
+        == 422
+    )
+    assert (
+        mgr_client.post(
+            f"/api/orgs/{org_a.id}/members",
+            json={"email": mem_user.email, "role": "manager", "team_ids": [str(team_a1.id)]},
             headers=mgr_csrf,
         ).status_code
         == 403

@@ -1,6 +1,8 @@
-import { AlertCircle, Lock, ShieldCheck } from 'lucide-react'
-import { useSearchParams } from 'react-router-dom'
-import { getGoogleLoginUrl } from '../services/api'
+import { AlertCircle, Eye, EyeOff, Loader2, Lock, ShieldCheck } from 'lucide-react'
+import { type FormEvent, useEffect, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useAuth } from '../context/AuthContext'
+import { ApiError, fetchAuthConfig, getGoogleLoginUrl } from '../services/api'
 
 const OAUTH_ERRORS: Record<string, string> = {
   access_denied: 'Google sign-in was cancelled or denied.',
@@ -15,9 +17,46 @@ interface LoginPageProps {
 }
 
 export function LoginPage({ sessionMessage }: LoginPageProps) {
+  const { loginWithDemo } = useAuth()
+  const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const errorKey = searchParams.get('error')
-  const errorMessage = (errorKey && OAUTH_ERRORS[errorKey]) || sessionMessage
+  const oauthErrorMessage = (errorKey && OAUTH_ERRORS[errorKey]) || sessionMessage
+
+  const [demoEnabled, setDemoEnabled] = useState(false)
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [demoError, setDemoError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetchAuthConfig(controller.signal)
+      .then((cfg) => setDemoEnabled(Boolean(cfg.demo_login_enabled)))
+      .catch(() => setDemoEnabled(false))
+    return () => controller.abort()
+  }, [])
+
+  async function handleDemoSubmit(e: FormEvent) {
+    e.preventDefault()
+    if (submitting || !email.trim() || !password) return
+    setSubmitting(true)
+    setDemoError(null)
+    try {
+      await loginWithDemo(email.trim(), password)
+      setPassword('')
+      navigate('/')
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        setDemoError(err.message)
+      } else {
+        setDemoError(err instanceof Error ? err.message : 'Invalid email or password.')
+      }
+    } finally {
+      setSubmitting(false)
+    }
+  }
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4 py-12">
@@ -37,13 +76,13 @@ export function LoginPage({ sessionMessage }: LoginPageProps) {
           across your organization’s engineering teams.
         </p>
 
-        {errorMessage && (
+        {oauthErrorMessage && (
           <div
             role="alert"
             className="mt-5 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{errorMessage}</span>
+            <span>{oauthErrorMessage}</span>
           </div>
         )}
 
@@ -54,6 +93,90 @@ export function LoginPage({ sessionMessage }: LoginPageProps) {
           <Lock className="h-4 w-4 text-slate-500" aria-hidden="true" />
           Continue with Google
         </a>
+
+        {demoEnabled && (
+          <div className="mt-6">
+            <div className="relative flex items-center py-2">
+              <div className="flex-grow border-t border-slate-200" />
+              <span className="mx-3 shrink-0 text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                OR
+              </span>
+              <div className="flex-grow border-t border-slate-200" />
+            </div>
+
+            <div className="mt-2">
+              <h2 className="text-sm font-semibold text-slate-900">Demo Access</h2>
+              <p className="mt-1 text-xs text-slate-500">
+                Demo accounts are provided for evaluation and testing.
+              </p>
+
+              {demoError && (
+                <div
+                  role="alert"
+                  className="mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-800"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{demoError}</span>
+                </div>
+              )}
+
+              <form onSubmit={(e) => void handleDemoSubmit(e)} className="mt-3 space-y-3">
+                <div>
+                  <label htmlFor="demo-email" className="block text-xs font-medium text-slate-700">
+                    Email
+                  </label>
+                  <input
+                    id="demo-email"
+                    type="email"
+                    autoComplete="username"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Enter demo email"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="demo-password" className="block text-xs font-medium text-slate-700">
+                    Password
+                  </label>
+                  <div className="relative mt-1">
+                    <input
+                      id="demo-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter demo password"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-10 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600"
+                    >
+                      {showPassword ? (
+                        <EyeOff className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                  Sign in
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
 
         <p className="mt-5 text-center text-[11px] leading-relaxed text-slate-400">
           UPkeep uses Google OpenID Connect with minimal scopes (<code>openid</code>,{' '}

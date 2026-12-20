@@ -817,3 +817,115 @@ This log records meaningful architectural, technical, security, database, API, t
 - **Trade-offs and Limitations:** Live Google OAuth sign-in awaits user-supplied `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`.
 - **Validation Performed:** `docker compose config --quiet` passed; live `docker compose up --build -d` verified (`upkeep-postgres-1` healthy, `upkeep-migrate-1` exit `0` at `0004_auth_rbac_and_settings`, `upkeep-backend-1` healthy `377MB` non-root `upkeep`, `upkeep-frontend-1` `77MB` non-root `nginx`), `PORT=9090` Cloud Run check passed, restart persistence verified (`pillow 9.0.0`, `88` vulns, `13.0.0`, `14,101` ★), zero OAuth canary leakage in backend/Nginx logs, and `buildx` confirmed `linux/amd64` support.
 - **Status:** Final
+
+---
+
+## DEC-043 — Registered Identity Independent of Organization Membership & 3-Option Onboarding
+
+- **Date:** 2026-12-20
+- **Development Milestone:** M10.1 — Onboarding, membership management & secure join codes
+- **Problem or Context:** During manual testing with a second Google account, the onboarding page showed **only** "Create your workspace", misleading users into thinking they had to create a separate organization before being added to an existing team.
+- **Options Considered:**
+  1. Require users to create a personal org first and delete it after joining.
+  2. Treat authenticated Google users independently of org membership (`users` with `0..N` `organization_memberships`, `active_workspace = None`, strict `403` on all org/dep/scan routes) and present **3 equal choices**: (1) Create an Organization, (2) Join with a team code, or (3) Waiting for an Administrator (copy email + Refresh Membership + Sign out).
+- **Final Decision:** Option 2. Roles remain **strictly membership-scoped** (no global roles bypassing tenant isolation). Architectural assumption documented: "Admin owns the whole application" is interpreted as owning their **organization workspace** to preserve multi-tenant isolation.
+- **Why the Decision Was Selected:** Matches real collaborative SaaS UX (WhatsApp-inspired), eliminates orphan personal orgs, and never exposes org data to unassigned users.
+- **Alternatives Rejected and Why:**
+  - *Email-domain auto-join:* Unsafe (public domains like `@gmail.com` would breach tenant isolation).
+  - *Email invitation SMTP service:* Explicit non-goal (avoids extra infra/cost).
+- **Trade-offs and Limitations:** Users who wait for Admin addition click **Refresh membership** manually (no background polling or push sockets).
+- **Validation Performed:** `test_unassigned_user_identity_restrictions_and_refresh`, `test_org_creation_rolls_back_atomically_on_membership_failure`, and Vitest onboarding tests.
+- **Status:** Final
+
+---
+
+## DEC-044 — Strict Direct Member Addition, Promote/Demote & Last-Admin Protection
+
+- **Date:** 2026-12-20
+- **Development Milestone:** M10.1 — Onboarding, membership management & secure join codes
+- **Problem or Context:** The earlier `POST /api/orgs/{org_id}/members` endpoint could silently overwrite an existing member's role and allowed submitting `role="admin"`.
+- **Options Considered:**
+  1. Keep single upsert endpoint.
+  2. Split cleanly into: `POST /members` (strict add-only for `member`/`manager`, `409` on duplicate membership, `404` on unregistered email, `422` on `admin`), `PATCH /members/{user_id}` (Admin-only `member` ↔ `manager` + team reassignment, refuses modifying Admins), and `DELETE /members/{user_id}` (Admin-only removal of non-Admins, refuses last Admin removal, clears `active_organization_id`/`active_team_id` on user's sessions immediately while preserving user identity, dependencies, and scan history).
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Prevents accidental privilege overwrites, unauthorized Admin escalation, and stale workspace references while guaranteeing live DB role recalculation on every request.
+- **Alternatives Rejected and Why:**
+  - *Placeholder user rows before first login:* Risks account-takeover / mismatched Google `sub` binding.
+- **Trade-offs and Limitations:** No Admin ownership-transfer or co-Admin promotion UI in V1 (intentional scope boundary to prevent accidental privilege escalation).
+- **Validation Performed:** `test_direct_member_management_promote_demote_remove_and_guards` on real PostgreSQL 18.
+- **Status:** Final
+
+---
+
+## DEC-045 — Secure Team-Specific Join Codes (128-bit CSPRNG, SHA-256, `FOR UPDATE`, DB Rate Limit)
+
+- **Date:** 2026-12-20
+- **Development Milestone:** M10.1 — Onboarding, membership management & secure join codes
+- **Problem or Context:** Admins need a frictionless way to onboard teammates manually (e.g., via WhatsApp/Slack) without running email delivery infrastructure or introducing predictable invite links or Redis.
+- **Options Considered:**
+  1. Plaintext UUID invite stored in DB granting selectable roles.
+  2. `organization_join_codes` + `join_code_attempts` tables (migration `0005_org_join_codes`): **128-bit `secrets.token_bytes(16)`** Base32 code (`UPK-XXXXX-...`), **SHA-256 hashed** (`code_hash UNIQUE`), plaintext returned **once** at creation only, default 7-day expiry & 20 max redemptions, composite FK `(organization_id, team_id) -> teams`, **`SELECT ... FOR UPDATE`** row lock preventing concurrent overshoot, **Member-only** access (never demotes existing Manager/Admin; rejects ambiguous Manager cross-team code with `409`), idempotent repeat redemption for existing team Members, and DB-backed **10 invalid attempts / 15 min** per-user rate limit (zero plaintext code logged or stored!).
+- **Final Decision:** Option 2.
+- **Why the Decision Was Selected:** Strong cryptographic entropy, safe under concurrent load across multiple Cloud Run replicas, zero Redis/email dependencies, and zero privilege escalation via leaked codes.
+- **Alternatives Rejected and Why:**
+  - *Storing plaintext codes in DB:* Database read leak would allow unauthorized joins.
+  - *Redis rate limiter:* Explicit V1 non-goal.
+- **Trade-offs and Limitations:** Lost plaintext codes cannot be recovered — Admins revoke and replace them. Expired `join_code_attempts` rows should be pruned periodically in production.
+- **Validation Performed:** `test_join_codes_lifecycle_hashing_logging_and_rate_limit` + 4-thread PostgreSQL race test `test_concurrent_join_code_redemptions_respect_max_limit` (exactly 1 succeeded, `redemption_count == 1`).
+- **Status:** Final
+
+---
+
+## DEC-046 — Production Firebase Hosting `__session` Cookie Constraint Discovered
+
+- **Date:** 2026-12-20
+- **Development Milestone:** M10.1 — Production deployment review
+- **Problem or Context:** Reviewing the planned Firebase Hosting → Cloud Run `/api/**` rewrite against official Firebase documentation revealed that Firebase Hosting **strips all incoming cookies except `__session`** before forwarding requests to Cloud Run.
+- **Options Considered:**
+  1. Keep `upkeep_session` behind Firebase Hosting rewrite *(broken in production!)*.
+  2. Keep Firebase Hosting rewrite, rename production cookie to `__session` via `SESSION_COOKIE_NAME=__session`, and return `Cache-Control: private, no-store` on authenticated API responses.
+  3. Serve the built React SPA static assets + FastAPI backend from a **single Cloud Run origin** (e.g., Nginx or FastAPI static mount), eliminating CDN cookie stripping and CORS completely.
+- **Final Decision:** Documented both Option 2 and Option 3 (recommending **Option 3** as simplest and least error-prone) in `docs/deployment.md` without silently altering the deployment architecture before tomorrow's GCP provisioning.
+- **Why the Decision Was Selected:** Prevents a guaranteed production OAuth outage before any cloud resources are created.
+- **Alternatives Rejected and Why:**
+  - *Option 1:* Confirmed incompatible with Firebase Hosting CDN proxy behavior.
+- **Trade-offs and Limitations:** Serving SPA + API from one Cloud Run origin trades Firebase's edge CDN for slightly higher static asset latency (acceptable for ~3,000 users; Cloud CDN can be added later).
+- **Validation Performed:** Verified against official Firebase Hosting cookie-forwarding documentation (`search_web` cited in M10.1).
+- **Status:** Superseded by `DEC-047` (single Cloud Run HTTPS origin selected for M11)
+
+---
+
+## DEC-047 — Single Cloud Run Origin Architecture for M11
+
+- **Date:** 2026-12-20
+- **Development Milestone:** M10.2 — Final pre-deployment acceptance
+- **Problem or Context:** `DEC-046` identified that Firebase Hosting strips all cookies except `__session` on Cloud Run rewrites.
+- **Options Considered:**
+  1. Rename session cookie to `__session` + add `Cache-Control: private, no-store` behind Firebase Hosting.
+  2. Serve built React SPA static files and FastAPI API from a **single Cloud Run HTTPS origin** (Nginx + FastAPI, or FastAPI static mount) with Cloud SQL PG 18, Secret Manager, Cloud Scheduler, Artifact Registry, Cloud Run migration/provisioning jobs, and Cloud Logging.
+- **Final Decision:** Option 2 for M11 deployment.
+- **Why the Decision Was Selected:** Zero CDN cookie stripping, zero cross-origin CORS issues, identical same-origin routing to local Docker Compose, and simpler single-service deployment for ~3,000 users.
+- **Alternatives Rejected and Why:**
+  - *Firebase Hosting rewrite:* Adds cookie-name coupling and cache-header fragility.
+- **Trade-offs and Limitations:** Static assets served by Cloud Run instead of Firebase edge CDN (Cloud CDN can be added later if global edge latency warrants it).
+- **Validation Performed:** Planned architecture documented in `docs/deployment.md`; no cloud resources provisioned yet.
+- **Status:** Final (target for M11)
+
+---
+
+## DEC-048 — Restricted Demo Authentication (`demo_credentials`, Argon2id & Sandbox Isolation)
+
+- **Date:** 2026-12-20
+- **Development Milestone:** M10.2 — Demo authentication and assessor accounts
+- **Problem or Context:** Progress Software assessors must be able to evaluate Admin, Manager, and Member workflows immediately without personal Google accounts or manual approval, while keeping Google OAuth as the primary login mechanism and preventing demo accounts from ever reaching real-user data.
+- **Options Considered:**
+  1. Add a nullable `password_hash` column directly on `users` and allow bypass login endpoints.
+  2. Separate **`demo_credentials`** table (Argon2id via `argon2-cffi 25.1.0`, `is_active`, `expires_at`), **`demo_login_attempts`** table (SHA-256 hashed identifiers, advisory-locked slot reservation before CPU hashing so concurrent brute-force requests cannot bypass limits), `auth_provider IN ('google', 'demo')`, and `organizations.is_demo` flag (`UPkeep Demo Engineering` sandbox). Enforce sandbox separation across `list_user_organizations`, `_require_org_role`, `add_org_member`, `create_organization_with_initial_team`, `redeem_join_code`, and `get_current_session` (live `DEMO_LOGIN_ENABLED` + expiry checks).
+- **Final Decision:** Option 2 (migration `0006_demo_auth_sandbox`). Disabled by default (`DEMO_LOGIN_ENABLED=false`). Explicit idempotent CLI (`python -m app.cli_demo`), rejecting weak passwords in production.
+- **Why the Decision Was Selected:** Cleanly separates OAuth and local credentials, prevents cross-sandbox escapes even via crafted REST requests, never stores plaintext passwords or links demo accounts to Google identities by email, and lets assessors sign out/disable demo access cleanly after evaluation.
+- **Alternatives Rejected and Why:**
+  - *Auth bypass / hardcoded passwords:* Unacceptable security risk.
+  - *Redis rate limiting:* Explicit non-goal.
+- **Trade-offs and Limitations:** Shared assessor accounts cannot distinguish individual assessors in audit logs; production demo passwords must be rotated/provisioned via Secret Manager / Cloud Run Job and disabled after the 14-day assessment window.
+- **Validation Performed:** `backend/tests/test_demo_auth.py` (idempotent provisioning, weak-password rejection, Argon2id verification, all 7 logins, cross-origin login CSRF `403`, CSRF enforcement, Admin/Manager/Member RBAC, cross-sandbox isolation, live disable invalidating active sessions, 6-thread concurrent rate-limit test) + `frontend/src/App.test.tsx`.
+- **Status:** Final

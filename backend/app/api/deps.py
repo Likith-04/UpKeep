@@ -16,6 +16,7 @@ from app.services.auth_service import (
     list_user_organizations,
     resolve_active_workspace,
 )
+from app.services.demo_auth_service import is_demo_session_still_valid
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,11 @@ def get_current_session(
             detail="Authentication required.",
         )
     user_session, user = result
+    if not is_demo_session_still_valid(db, user):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Demo session is no longer active.",
+        )
     return AuthenticatedSession(user=user, session=user_session)
 
 

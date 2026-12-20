@@ -23,7 +23,7 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         UniqueConstraint("auth_provider", "external_subject", name="uq_users_provider_subject"),
-        CheckConstraint("auth_provider IN ('google')", name="valid_auth_provider"),
+        CheckConstraint("auth_provider IN ('google', 'demo')", name="valid_auth_provider"),
         CheckConstraint("length(btrim(external_subject)) > 0", name="subject_not_blank"),
         CheckConstraint("length(btrim(email)) > 0", name="email_not_blank"),
         CheckConstraint("length(btrim(display_name)) > 0", name="display_name_not_blank"),

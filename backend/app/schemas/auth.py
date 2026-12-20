@@ -5,6 +5,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 Role = Literal["admin", "manager", "member"]
+AssignableRole = Literal["member", "manager"]
+JoinCodeStatus = Literal["active", "revoked", "expired", "exhausted"]
 
 
 class UserResponse(BaseModel):
@@ -32,6 +34,7 @@ class OrganizationMembershipSummary(BaseModel):
     organization_slug: str
     role: Role
     scan_interval_hours: int
+    is_demo: bool = False
     teams: list[TeamSummary]
 
 
@@ -44,6 +47,19 @@ class ActiveWorkspaceResponse(BaseModel):
     team_slug: str
     role: Role
     scan_interval_hours: int
+    is_demo: bool = False
+
+
+class AuthConfigResponse(BaseModel):
+    google_oauth_configured: bool
+    demo_login_enabled: bool
+
+
+class DemoLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(..., min_length=3, max_length=320)
+    password: str = Field(..., min_length=1, max_length=256)
 
 
 class AuthMeResponse(BaseModel):
@@ -52,6 +68,7 @@ class AuthMeResponse(BaseModel):
     active_workspace: ActiveWorkspaceResponse | None = None
     organizations: list[OrganizationMembershipSummary]
     google_oauth_configured: bool
+    demo_login_enabled: bool = False
 
 
 class CreateOrganizationRequest(BaseModel):
@@ -72,9 +89,18 @@ class SwitchWorkspaceRequest(BaseModel):
 
 
 class AddMemberRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     email: str = Field(..., min_length=3, max_length=320)
-    role: Role
-    team_ids: list[uuid.UUID] = Field(default_factory=list)
+    role: AssignableRole
+    team_ids: list[uuid.UUID] = Field(..., min_length=1)
+
+
+class UpdateMemberRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: AssignableRole | None = None
+    team_ids: list[uuid.UUID] | None = None
 
 
 class MemberResponse(BaseModel):
@@ -84,6 +110,45 @@ class MemberResponse(BaseModel):
     role: Role
     team_ids: list[uuid.UUID]
     created_at: datetime
+
+
+class CreateJoinCodeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    team_id: uuid.UUID
+    expires_in_hours: int = Field(default=168, ge=1, le=720)
+    max_redemptions: int = Field(default=20, ge=1, le=1000)
+
+
+class JoinCodeResponse(BaseModel):
+    id: uuid.UUID
+    organization_id: uuid.UUID
+    team_id: uuid.UUID
+    team_name: str
+    created_by_user_id: uuid.UUID
+    created_at: datetime
+    expires_at: datetime
+    revoked_at: datetime | None = None
+    max_redemptions: int
+    redemption_count: int
+    status: JoinCodeStatus
+
+
+class JoinCodeCreatedResponse(JoinCodeResponse):
+    """Returned ONCE immediately upon creation; plaintext code is never retrievable again."""
+
+    code: str
+
+
+class RedeemJoinCodeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(..., min_length=8, max_length=128)
+
+
+class RedeemJoinCodeResponse(BaseModel):
+    workspace: ActiveWorkspaceResponse
+    already_member: bool
 
 
 class OrgSettingsUpdateRequest(BaseModel):

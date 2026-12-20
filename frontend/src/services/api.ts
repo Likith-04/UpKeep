@@ -1,11 +1,17 @@
 import type {
   ActiveWorkspace,
   AddMemberInput,
+  AuthConfigResponse,
   AuthMeResponse,
+  CreateJoinCodeInput,
   CreateOrganizationInput,
+  JoinCodeCreatedResponse,
+  JoinCodeResponse,
   MemberResponse,
   OrgSettingsResponse,
+  RedeemJoinCodeResponse,
   TeamSummary,
+  UpdateMemberInput,
 } from '../types/auth'
 import type {
   Dependency,
@@ -220,6 +226,26 @@ export async function fetchDatabaseReadiness(
   })
 }
 
+export async function fetchAuthConfig(signal?: AbortSignal): Promise<AuthConfigResponse> {
+  return requestJson<AuthConfigResponse>('/api/auth/config', {
+    signal,
+    suppressUnauthorizedCallback: true,
+  })
+}
+
+export async function demoLoginRequest(
+  email: string,
+  password: string,
+): Promise<AuthMeResponse> {
+  const data = await requestJson<AuthMeResponse>('/api/auth/demo/login', {
+    method: 'POST',
+    body: { email, password },
+    suppressUnauthorizedCallback: true,
+  })
+  setCsrfToken(data.csrf_token)
+  return data
+}
+
 export async function fetchCurrentAuth(signal?: AbortSignal): Promise<AuthMeResponse | null> {
   try {
     const data = await requestJson<AuthMeResponse>('/api/auth/me', {
@@ -292,6 +318,65 @@ export async function assignOrgMember(
   return requestJson<MemberResponse>(`/api/orgs/${orgId}/members`, {
     method: 'POST',
     body: input,
+  })
+}
+
+export async function updateOrgMember(
+  orgId: string,
+  userId: string,
+  input: UpdateMemberInput,
+): Promise<MemberResponse> {
+  return requestJson<MemberResponse>(`/api/orgs/${orgId}/members/${userId}`, {
+    method: 'PATCH',
+    body: input,
+  })
+}
+
+export async function removeOrgMember(orgId: string, userId: string): Promise<void> {
+  return requestJson<void>(`/api/orgs/${orgId}/members/${userId}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function fetchOrgJoinCodes(
+  orgId: string,
+  signal?: AbortSignal,
+): Promise<JoinCodeResponse[]> {
+  return requestJson<JoinCodeResponse[]>(`/api/orgs/${orgId}/join-codes`, { signal })
+}
+
+export async function createOrgJoinCode(
+  orgId: string,
+  input: CreateJoinCodeInput,
+): Promise<JoinCodeCreatedResponse> {
+  return requestJson<JoinCodeCreatedResponse>(`/api/orgs/${orgId}/join-codes`, {
+    method: 'POST',
+    body: input,
+  })
+}
+
+export async function revokeOrgJoinCode(
+  orgId: string,
+  codeId: string,
+): Promise<JoinCodeResponse> {
+  return requestJson<JoinCodeResponse>(`/api/orgs/${orgId}/join-codes/${codeId}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function replaceOrgJoinCode(
+  orgId: string,
+  codeId: string,
+): Promise<JoinCodeCreatedResponse> {
+  return requestJson<JoinCodeCreatedResponse>(`/api/orgs/${orgId}/join-codes/${codeId}/replace`, {
+    method: 'POST',
+  })
+}
+
+export async function redeemJoinCode(code: string): Promise<RedeemJoinCodeResponse> {
+  return requestJson<RedeemJoinCodeResponse>('/api/orgs/join', {
+    method: 'POST',
+    body: { code },
   })
 }
 

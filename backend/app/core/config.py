@@ -56,6 +56,15 @@ class Settings(BaseSettings):
     SCHEDULER_MAX_RUNTIME_SECONDS: int = Field(default=120, ge=10, le=600)
     SCAN_STALE_TIMEOUT_MINUTES: int = Field(default=10, ge=1, le=120)
 
+    # Restricted assessor demo authentication (M10.2) — disabled by default.
+    DEMO_LOGIN_ENABLED: bool = False
+    DEMO_LOGIN_MAX_ATTEMPTS_PER_EMAIL: int = Field(default=8, ge=1, le=50)
+    DEMO_LOGIN_MAX_ATTEMPTS_PER_SOURCE: int = Field(default=20, ge=1, le=200)
+    DEMO_LOGIN_WINDOW_MINUTES: int = Field(default=15, ge=1, le=120)
+    DEMO_SCAN_MAX_PER_WINDOW: int = Field(default=15, ge=1, le=100)
+    DEMO_SCAN_WINDOW_MINUTES: int = Field(default=10, ge=1, le=120)
+    DEMO_DEFAULT_EXPIRY_DAYS: int = Field(default=30, ge=1, le=365)
+
     @property
     def cookie_secure(self) -> bool:
         if self.SESSION_COOKIE_SECURE is not None:

@@ -8,11 +8,16 @@ Short, grounded log of how AI tooling accelerated development and what real bugs
 - **M3–M6:** PyPI, OSV.dev, and SSRF-safe GitHub providers, two-phase DB transactions around HTTP I/O, partial unique scan lock (`0003`), explainable dimension-level health indicators, live scans persisted in PostgreSQL.
 - **M7:** 6-route React dashboard (`react-router-dom`), batched `LEFT JOIN LATERAL` workspace APIs (zero N+1), live E2E browser testing across desktop and mobile.
 - **M8–M10:** Google OAuth/OIDC (`authlib`), opaque DB sessions + CSRF, Admin/Manager/Member RBAC (`0004`), automated scheduler + stale scan recovery + OSV bounded pagination, structured JSON logging, Dockerfiles + Compose (PG 18 layout), WIF-based CI/CD workflows, and security/deployment docs.
+- **M10.1:** Redesigned onboarding (Create / Join / Waiting), strict add-only direct member addition, promote/demote/team-reassign/remove controls with last-Admin protection, 128-bit CSPRNG hashed team join codes (`0005_org_join_codes`) with `SELECT ... FOR UPDATE` concurrency safety and DB-backed rate limiting, plus live Docker rebuild and Firebase Hosting cookie audit.
+- **M10.2:** Added restricted assessor Demo Access (`0006_demo_auth_sandbox`, `argon2-cffi`, `demo_credentials`, `demo_login_attempts`, `organizations.is_demo` sandbox isolation, explicit idempotent CLI `cli_demo.py`, conditional LoginPage UI).
 
 ## Real Mistakes Caught & Corrected
-1. **SQLAlchemy `JSONB` null semantics (`DEC-019`):** Python `None` serialized as `'null'::jsonb`, bypassing SQL `IS NOT NULL`. Caught by real PostgreSQL integration tests; fixed with `JSONB(none_as_null=True)` and `jsonb_typeof(...)`.
-2. **Alembic `VARCHAR(32)` revision ID & SQLAlchemy 2.x `autobegin` (`DEC-024`):** Caught during migration verification; shortened revision ID and moved `verify_connected_test_database()` onto a separate read-only connection.
-3. **Misleading clean status on nonexistent package (`DEC-035`):** PyPI `404` + OSV `200 {}` initially produced `no_known_vulnerabilities`. Caught during live testing; fixed to report `unknown` / `None` unless PyPI confirms package existence or real advisories are returned.
-4. **Silent OSV pagination truncation risk:** Added bounded `next_page_token` loop (max 5 pages) that fails closed (`invalid_response`) rather than returning incomplete vulnerability counts.
-5. **Dev vs runtime dependency separation:** Split `pytest` out of `backend/requirements.txt` into `requirements-dev.txt` and upgraded `pytest 8.4.2 → 9.2.0` to resolve `PYSEC-2026-1845`.
-6. **Sandbox filesystem/socket limits:** Detected `vitest`/`browserslist` `EPERM` on `~/package.json` and Docker Desktop daemon stopped; reported honestly rather than fabricating results.
+1. **Concurrent rate-limit race caught by 6-thread test (M10.2):** `authenticate_demo_user` initially rolled back the read TX before Argon2id hashing, releasing `pg_advisory_xact_lock` before inserting the failed attempt. Fixed via atomic slot reservation (`_reserve_login_attempt` commits before hashing; deleted only on success).
+2. **Onboarding UX flaw (caught by human manual testing, M10.1):** Second Google user saw only "Create your workspace". Redesigned with 3 clear options + direct addition & Member-only join codes.
+2. **Firebase Hosting `__session` cookie stripping (`DEC-046`):** Official docs confirm Firebase Hosting strips all cookies except `__session` on Cloud Run rewrites — documented before tomorrow's GCP deployment so OAuth won't break in production.
+3. **OAuth query-string logging:** Added Uvicorn `--no-access-log` and Nginx `$uri`-only logging / `access_log off;` on `/api/auth/google/callback`; verified via canary test (`ZERO_OAUTH_CANARY_LEAK=OK`).
+4. **SQLAlchemy `JSONB` null semantics (`DEC-019`):** Fixed with `JSONB(none_as_null=True)` and `jsonb_typeof(...)`.
+5. **Alembic `VARCHAR(32)` revision ID & SQLAlchemy 2.x `autobegin` (`DEC-024`):** Shortened IDs and moved test-DB check to separate read-only connection.
+6. **Misleading clean status on nonexistent package (`DEC-035`):** Changed empty OSV + PyPI `404` to `unknown` / `None`.
+7. **Silent OSV pagination truncation risk:** Added bounded `next_page_token` loop (max 5 pages) failing closed on overflow.
+8. **Dev vs runtime dependency split:** Moved `pytest` to `requirements-dev.txt` and upgraded `pytest 8.4.2 → 9.2.0` (`PYSEC-2026-1845` cleared).

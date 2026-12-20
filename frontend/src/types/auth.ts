@@ -1,4 +1,6 @@
 export type Role = 'admin' | 'manager' | 'member'
+export type AssignableRole = 'member' | 'manager'
+export type JoinCodeStatus = 'active' | 'revoked' | 'expired' | 'exhausted'
 
 export interface UserProfile {
   id: string
@@ -23,6 +25,7 @@ export interface OrganizationMembershipSummary {
   organization_slug: string
   role: Role
   scan_interval_hours: number
+  is_demo?: boolean
   teams: TeamSummary[]
 }
 
@@ -35,6 +38,12 @@ export interface ActiveWorkspace {
   team_slug: string
   role: Role
   scan_interval_hours: number
+  is_demo?: boolean
+}
+
+export interface AuthConfigResponse {
+  google_oauth_configured: boolean
+  demo_login_enabled: boolean
 }
 
 export interface AuthMeResponse {
@@ -43,6 +52,7 @@ export interface AuthMeResponse {
   active_workspace: ActiveWorkspace | null
   organizations: OrganizationMembershipSummary[]
   google_oauth_configured: boolean
+  demo_login_enabled?: boolean
 }
 
 export interface MemberResponse {
@@ -63,8 +73,42 @@ export interface CreateOrganizationInput {
 
 export interface AddMemberInput {
   email: string
-  role: Role
+  role: AssignableRole
   team_ids: string[]
+}
+
+export interface UpdateMemberInput {
+  role?: AssignableRole
+  team_ids?: string[]
+}
+
+export interface JoinCodeResponse {
+  id: string
+  organization_id: string
+  team_id: string
+  team_name: string
+  created_by_user_id: string
+  created_at: string
+  expires_at: string
+  revoked_at: string | null
+  max_redemptions: number
+  redemption_count: number
+  status: JoinCodeStatus
+}
+
+export interface JoinCodeCreatedResponse extends JoinCodeResponse {
+  code: string
+}
+
+export interface CreateJoinCodeInput {
+  team_id: string
+  expires_in_hours?: number
+  max_redemptions?: number
+}
+
+export interface RedeemJoinCodeResponse {
+  workspace: ActiveWorkspace
+  already_member: boolean
 }
 
 export interface OrgSettingsResponse {

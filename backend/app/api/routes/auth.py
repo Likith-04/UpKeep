@@ -1,7 +1,7 @@
 import logging
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
@@ -9,7 +9,12 @@ from app.api.deps import AuthenticatedSession, get_current_session, require_csrf
 from app.core.config import settings
 from app.core.logging_config import log_event
 from app.database.session import get_db
-from app.schemas.auth import AuthMeResponse, UserResponse
+from app.schemas.auth import (
+    AuthConfigResponse,
+    AuthMeResponse,
+    DemoLoginRequest,
+    UserResponse,
+)
 from app.services.auth_service import (
     InvalidOAuthStateError,
     OAuthNotConfiguredError,
@@ -24,6 +29,12 @@ from app.services.auth_service import (
     revoke_session,
     sanitize_redirect_path,
     upsert_google_user,
+)
+from app.services.demo_auth_service import (
+    DemoAuthenticationError,
+    DemoLoginDisabledError,
+    DemoRateLimitedError,
+    authenticate_demo_user,
 )
 
 logger = logging.getLogger(__name__)
@@ -115,6 +126,80 @@ def google_callback(
     return response
 
 
+def _verify_login_origin(request: Request) -> None:
+    """Reject cross-origin browser login CSRF attempts without weakening session CSRF."""
+    origin = request.headers.get("origin")
+    if not origin:
+        return
+    allowed = {o.rstrip("/") for o in settings.BACKEND_CORS_ORIGINS}
+    allowed.add(settings.FRONTEND_URL.rstrip("/"))
+    if origin.rstrip("/") not in allowed:
+        log_event(
+            logger,
+            logging.WARNING,
+            "auth.login_csrf_rejected",
+            "Rejected cross-origin demo login request",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-origin login request rejected.",
+        )
+
+
+@router.get("/config", response_model=AuthConfigResponse, summary="Public login capabilities")
+def get_auth_config() -> AuthConfigResponse:
+    return AuthConfigResponse(
+        google_oauth_configured=settings.google_oauth_configured,
+        demo_login_enabled=settings.DEMO_LOGIN_ENABLED,
+    )
+
+
+@router.post("/demo/login", response_model=AuthMeResponse, summary="Sign in with provisioned demo credentials")
+def demo_login(
+    payload: DemoLoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> AuthMeResponse:
+    _verify_login_origin(request)
+    source_ip = request.client.host if request.client else "unknown"
+    try:
+        user = authenticate_demo_user(
+            db,
+            email=payload.email,
+            password=payload.password,
+            source_ip=source_ip,
+        )
+    except DemoLoginDisabledError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except DemoRateLimitedError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+    except DemoAuthenticationError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+
+    user_session, raw_token = create_session(db, user_id=user.id)
+    orgs = list_user_organizations(db, user_id=user.id)
+    active = resolve_active_workspace(db, user_session=user_session, organizations=orgs)
+
+    response.set_cookie(
+        key=settings.SESSION_COOKIE_NAME,
+        value=raw_token,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="lax",
+        max_age=settings.SESSION_TTL_HOURS * 3600,
+        path="/",
+    )
+    return AuthMeResponse(
+        user=UserResponse.model_validate(user),
+        csrf_token=user_session.csrf_token,
+        active_workspace=active,
+        organizations=orgs,
+        google_oauth_configured=settings.google_oauth_configured,
+        demo_login_enabled=settings.DEMO_LOGIN_ENABLED,
+    )
+
+
 @router.get("/me", response_model=AuthMeResponse, summary="Get current authenticated user and workspace")
 def get_me(
     auth: AuthenticatedSession = Depends(get_current_session),
@@ -128,6 +213,7 @@ def get_me(
         active_workspace=active,
         organizations=orgs,
         google_oauth_configured=settings.google_oauth_configured,
+        demo_login_enabled=settings.DEMO_LOGIN_ENABLED,
     )
 
 

@@ -45,6 +45,35 @@ cd backend
   --role member
 ```
 
+## Demo Assessor Sandbox Provisioning & Lifecycle (M10.2)
+
+Demo authentication is disabled by default (`DEMO_LOGIN_ENABLED=false`). Provisioning is **explicit and idempotent** — it never runs automatically on app startup, never resets existing passwords, and never commits plaintext passwords.
+
+```bash
+# Copy template to gitignored .env.demo and fill in passwords (never commit .env.demo!)
+cp .env.demo.example .env.demo
+
+# Provision UPkeep Demo Engineering (2 teams, 7 accounts, 6 dependencies)
+cd backend && .venv/bin/python -m app.cli_demo provision --env-file ../.env.demo --expires-days 30
+# Add --scan to run real PyPI/OSV/GitHub scans, or --production to enforce strict >=12-char passwords
+
+# Explicit password rotation / disable / enable / safe status inspection
+.venv/bin/python -m app.cli_demo rotate-passwords --env-file ../.env.demo --expires-days 30
+.venv/bin/python -m app.cli_demo disable
+.venv/bin/python -m app.cli_demo enable --expires-days 30
+.venv/bin/python -m app.cli_demo status
+```
+
+To turn off demo access completely after the 14-day assessment window: set `DEMO_LOGIN_ENABLED=false` (immediately invalidates existing demo sessions) and run `python -m app.cli_demo disable`.
+
+## Onboarding, Membership & Join-Code Operations (M10.1)
+
+1. **New user (unassigned):** After clicking **Continue with Google**, a user with no organization lands on `/onboarding` with three options: **Create an Organization**, **Join an Organization** (via team join code), or **Waiting for an Administrator** (displays their email with **Copy email** and **Refresh membership**).
+2. **Direct member addition (Admin):** **Settings → Teams & member access → Add registered user by email**. Choose **Member** or **Manager** and a team. The user must have signed in with Google at least once. Attempting to add an existing org member returns `409` (use the table controls instead).
+3. **Promote, demote, reassign, or remove (Admin):** Use **Promote to Manager / Demote to Member**, click team pills to reassign teams, or click **Remove** (requires explicit confirmation). Removed users lose access immediately; global account, other orgs, dependencies, and scan history remain intact. Admin accounts and the last Admin cannot be removed/demoted via this endpoint.
+4. **Team-specific join codes (Admin):** **Settings → Team join codes**. Pick a team, expiry (default `168h` / 7 days), and max uses (default `20`). Copy the generated `UPK-...` code **immediately** and share it manually (WhatsApp, Slack, or email — no email is sent). Plaintext codes are never shown again; use **Revoke** or **Replace** if a code is lost or leaked. Join codes grant **Member** access only.
+5. **Multi-workspace users:** Use the sidebar **Workspace** dropdown to switch org/team (stale data is cleared automatically), or click **+ Join / create** to add another workspace.
+
 ## Troubleshooting
 
 | Symptom | Cause | Action |

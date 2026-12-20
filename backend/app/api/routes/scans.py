@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import WorkspaceContext, get_workspace_context, require_csrf, require_roles
 from app.database.session import get_db
 from app.schemas.scan import ScanDetailResponse, ScanListResponse
+from app.services.demo_auth_service import DemoScanRateLimitedError, check_demo_scan_limit
 from app.services.dependency_service import (
     DependencyNotFoundError,
     get_workspace_dependency,
@@ -54,6 +55,13 @@ def trigger_scan_endpoint(
     db: Session = Depends(get_db),
 ) -> ScanDetailResponse:
     dependency = _resolve_dependency(db, workspace, dependency_id)
+    try:
+        check_demo_scan_limit(db, organization=workspace.organization)
+    except DemoScanRateLimitedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        ) from exc
     # Close read transaction before execute_dependency_scan opens its own short TXs.
     db.close()
 

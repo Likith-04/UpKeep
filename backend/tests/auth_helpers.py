@@ -71,6 +71,10 @@ def cleanup_test_org_and_users(
     """Clean up test records in child->parent order respecting ON DELETE RESTRICT."""
     if user_ids:
         session.execute(text("DELETE FROM sessions WHERE user_id = ANY(:ids)"), {"ids": user_ids})
+        session.execute(
+            text("DELETE FROM join_code_attempts WHERE user_id = ANY(:ids)"),
+            {"ids": user_ids},
+        )
     for org_id in org_ids:
         dep_ids = list(
             session.scalars(select(Dependency.id).where(Dependency.organization_id == org_id)).all()
@@ -87,6 +91,10 @@ def cleanup_test_org_and_users(
                     )
                 session.execute(text("DELETE FROM scan_runs WHERE id = ANY(:ids)"), {"ids": scan_ids})
             session.execute(text("DELETE FROM dependencies WHERE id = ANY(:ids)"), {"ids": dep_ids})
+        session.execute(
+            text("DELETE FROM organization_join_codes WHERE organization_id = :id"),
+            {"id": org_id},
+        )
         session.execute(text("DELETE FROM team_memberships WHERE organization_id = :id"), {"id": org_id})
         session.execute(
             text("DELETE FROM organization_memberships WHERE organization_id = :id"),

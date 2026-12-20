@@ -63,6 +63,10 @@ class MembershipValidationError(Exception):
     """Raised for invalid membership or role-assignment operations."""
 
 
+class DuplicateMembershipError(Exception):
+    """Raised when attempting to directly add a user who already belongs to the organization."""
+
+
 class DuplicateSlugError(Exception):
     """Raised when an organization or team slug already exists."""
 
@@ -269,13 +273,21 @@ def list_user_organizations(
 ) -> list[OrganizationMembershipSummary]:
     """Return all organizations and authorized teams for a user.
 
-    Admins see every team in their organization with effective role 'admin'.
-    Managers and Members see only teams where they hold an explicit team membership.
+    Enforces strict sandbox isolation: demo users only ever see is_demo=True orgs;
+    Google OAuth users only ever see is_demo=False orgs.
     """
+    user = session.get(User, user_id)
+    if user is None:
+        return []
+    expect_demo = user.auth_provider == "demo"
+
     org_rows = session.execute(
         select(OrganizationMembership, Organization)
         .join(Organization, Organization.id == OrganizationMembership.organization_id)
-        .where(OrganizationMembership.user_id == user_id)
+        .where(
+            OrganizationMembership.user_id == user_id,
+            Organization.is_demo.is_(expect_demo),
+        )
         .order_by(Organization.name.asc(), Organization.id.asc())
     ).all()
 
@@ -327,6 +339,7 @@ def list_user_organizations(
                 organization_slug=org.slug,
                 role=org_mem.role,  # type: ignore[arg-type]
                 scan_interval_hours=org.scan_interval_hours,
+                is_demo=bool(org.is_demo),
                 teams=team_summaries,
             )
         )
@@ -407,6 +420,7 @@ def resolve_active_workspace(
                             team_slug=t.slug,
                             role=t.role,
                             scan_interval_hours=org.scan_interval_hours,
+                            is_demo=org.is_demo,
                         )
 
     for org in orgs:
@@ -424,6 +438,7 @@ def resolve_active_workspace(
                 team_slug=t.slug,
                 role=t.role,
                 scan_interval_hours=org.scan_interval_hours,
+                is_demo=org.is_demo,
             )
     return None
 
@@ -452,6 +467,7 @@ def switch_active_workspace(
                         team_slug=t.slug,
                         role=t.role,
                         scan_interval_hours=org.scan_interval_hours,
+                        is_demo=org.is_demo,
                     )
     raise WorkspaceAccessDeniedError("You are not authorized to access the requested workspace.")
 
@@ -466,6 +482,8 @@ def create_organization_with_initial_team(
     team_name: str,
     team_slug: str | None,
 ) -> ActiveWorkspaceResponse:
+    if user.auth_provider == "demo":
+        raise WorkspaceAccessDeniedError("Demo accounts cannot create unrelated organizations.")
     org_name = organization_name.strip()
     tm_name = team_name.strip()
     if len(org_name) < 2 or len(tm_name) < 2:
@@ -578,6 +596,274 @@ def list_org_members(session: Session, *, organization_id: uuid.UUID) -> list[Me
     ]
 
 
+def _validate_org_teams(
+    session: Session,
+    *,
+    organization_id: uuid.UUID,
+    team_ids: list[uuid.UUID],
+) -> list[uuid.UUID]:
+    if not team_ids:
+        return []
+    found_teams = session.scalars(
+        select(Team).where(
+            Team.organization_id == organization_id,
+            Team.id.in_(team_ids),
+        )
+    ).all()
+    found_ids = {t.id for t in found_teams}
+    missing = [str(tid) for tid in team_ids if tid not in found_ids]
+    if missing:
+        raise MembershipValidationError("One or more team IDs do not belong to this organization.")
+    return sorted(found_ids)
+
+
+def add_org_member(
+    session: Session,
+    *,
+    organization_id: uuid.UUID,
+    email: str,
+    role: Role,
+    team_ids: list[uuid.UUID],
+) -> MemberResponse:
+    """Strictly add a registered user who is NOT yet in the organization (Member/Manager only)."""
+    if role not in ("member", "manager"):
+        raise MembershipValidationError("Only 'member' or 'manager' roles can be assigned directly.")
+    if not team_ids:
+        raise MembershipValidationError("Select at least one team inside this organization.")
+
+    clean_email = email.strip().lower()
+    org = session.get(Organization, organization_id)
+    if org is None:
+        raise ResourceNotFoundError("Organization not found.")
+
+    # Never mix demo and Google OAuth identities inside the same organization.
+    expected_provider = "demo" if org.is_demo else "google"
+    user = session.scalar(
+        select(User).where(
+            func.lower(User.email) == clean_email,
+            User.auth_provider == expected_provider,
+        )
+    )
+    if user is None:
+        # Check if a mismatched-provider user exists solely to block cross-sandbox addition safely.
+        mismatched = session.scalar(select(User).where(func.lower(User.email) == clean_email))
+        if mismatched is not None:
+            raise WorkspaceAccessDeniedError(
+                "Cannot add a real account to a demo workspace or a demo account to a real workspace."
+            )
+        raise ResourceNotFoundError(
+            "No UPkeep account found for that email. Ask the user to sign in with Google first "
+            "or share a team join code."
+        )
+
+    valid_team_ids = _validate_org_teams(session, organization_id=organization_id, team_ids=team_ids)
+
+    existing_org_mem = session.scalar(
+        select(OrganizationMembership).where(
+            OrganizationMembership.organization_id == organization_id,
+            OrganizationMembership.user_id == user.id,
+        )
+    )
+    if existing_org_mem is not None:
+        raise DuplicateMembershipError(
+            "This user is already a member of this organization. "
+            "Use the membership controls below to update their role or teams."
+        )
+
+    org_mem = OrganizationMembership(
+        organization_id=organization_id,
+        user_id=user.id,
+        role=role,
+    )
+    session.add(org_mem)
+    session.flush()
+    for tid in valid_team_ids:
+        session.add(
+            TeamMembership(
+                organization_id=organization_id,
+                team_id=tid,
+                user_id=user.id,
+                role=role,
+            )
+        )
+    session.commit()
+    session.refresh(org_mem)
+
+    return MemberResponse(
+        user_id=user.id,
+        email=user.email,
+        display_name=user.display_name,
+        role=org_mem.role,  # type: ignore[arg-type]
+        team_ids=valid_team_ids,
+        created_at=org_mem.created_at,
+    )
+
+
+def update_org_member(
+    session: Session,
+    *,
+    organization_id: uuid.UUID,
+    target_user_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    role: Role | None = None,
+    team_ids: list[uuid.UUID] | None = None,
+) -> MemberResponse:
+    """Promote/demote between member and manager or reassign teams (Admin-only).
+
+    Never allows assigning 'admin', modifying an Admin, or demoting the last Admin.
+    """
+    if role is not None and role not in ("member", "manager"):
+        raise MembershipValidationError("Only 'member' or 'manager' roles can be updated here.")
+
+    row_pair = session.execute(
+        select(OrganizationMembership, User)
+        .join(User, User.id == OrganizationMembership.user_id)
+        .where(
+            OrganizationMembership.organization_id == organization_id,
+            OrganizationMembership.user_id == target_user_id,
+        )
+        .with_for_update()
+    ).first()
+    if row_pair is None:
+        raise ResourceNotFoundError("Member not found in this organization.")
+    org_mem, user = row_pair
+
+    if org_mem.role == "admin":
+        if target_user_id == actor_user_id or role is not None:
+            raise MembershipValidationError("Organization Admin accounts cannot be demoted or modified here.")
+
+    new_role: Role = role if role is not None else org_mem.role  # type: ignore[assignment]
+    if role is not None:
+        org_mem.role = new_role
+
+    if team_ids is not None:
+        if org_mem.role != "admin" and not team_ids:
+            raise MembershipValidationError("A member or manager must belong to at least one team.")
+        valid_team_ids = _validate_org_teams(
+            session, organization_id=organization_id, team_ids=team_ids
+        )
+        existing_tms = session.scalars(
+            select(TeamMembership).where(
+                TeamMembership.organization_id == organization_id,
+                TeamMembership.user_id == target_user_id,
+            )
+        ).all()
+        valid_set = set(valid_team_ids)
+        kept_ids: set[uuid.UUID] = set()
+        for tm in existing_tms:
+            if tm.team_id not in valid_set:
+                session.delete(tm)
+            else:
+                tm.role = new_role
+                kept_ids.add(tm.team_id)
+        for tid in valid_team_ids:
+            if tid not in kept_ids:
+                session.add(
+                    TeamMembership(
+                        organization_id=organization_id,
+                        team_id=tid,
+                        user_id=target_user_id,
+                        role=new_role,
+                    )
+                )
+    elif role is not None:
+        existing_tms = session.scalars(
+            select(TeamMembership).where(
+                TeamMembership.organization_id == organization_id,
+                TeamMembership.user_id == target_user_id,
+            )
+        ).all()
+        for tm in existing_tms:
+            tm.role = new_role
+
+    session.commit()
+    session.refresh(org_mem)
+
+    all_team_ids = list(
+        session.scalars(
+            select(TeamMembership.team_id).where(
+                TeamMembership.organization_id == organization_id,
+                TeamMembership.user_id == target_user_id,
+            )
+        ).all()
+    )
+    return MemberResponse(
+        user_id=user.id,
+        email=user.email,
+        display_name=user.display_name,
+        role=org_mem.role,  # type: ignore[arg-type]
+        team_ids=all_team_ids,
+        created_at=org_mem.created_at,
+    )
+
+
+def remove_org_member(
+    session: Session,
+    *,
+    organization_id: uuid.UUID,
+    target_user_id: uuid.UUID,
+) -> None:
+    """Remove a non-Admin membership from an organization without deleting user or history.
+
+    Clears active_organization_id/active_team_id on the removed user's sessions pointing
+    to this organization so access ceases immediately.
+    """
+    org_mem = session.scalar(
+        select(OrganizationMembership)
+        .where(
+            OrganizationMembership.organization_id == organization_id,
+            OrganizationMembership.user_id == target_user_id,
+        )
+        .with_for_update()
+    )
+    if org_mem is None:
+        raise ResourceNotFoundError("Member not found in this organization.")
+
+    if org_mem.role == "admin":
+        admin_count = session.scalar(
+            select(func.count(OrganizationMembership.id)).where(
+                OrganizationMembership.organization_id == organization_id,
+                OrganizationMembership.role == "admin",
+            )
+        ) or 0
+        if admin_count <= 1:
+            raise MembershipValidationError("Cannot remove the last organization Admin.")
+        raise MembershipValidationError("Organization Admin accounts cannot be removed here.")
+
+    org = session.get(Organization, organization_id)
+    if org is not None and org.is_demo:
+        target_user = session.get(User, target_user_id)
+        from app.services.demo_auth_service import PRIMARY_DEMO_EMAILS
+
+        if target_user is not None and target_user.email.lower() in PRIMARY_DEMO_EMAILS:
+            raise MembershipValidationError(
+                "Primary assessor demo accounts cannot be removed from the demo organization."
+            )
+
+    team_mems = session.scalars(
+        select(TeamMembership).where(
+            TeamMembership.organization_id == organization_id,
+            TeamMembership.user_id == target_user_id,
+        )
+    ).all()
+    for tm in team_mems:
+        session.delete(tm)
+    session.flush()
+    session.delete(org_mem)
+
+    stale_sessions = session.scalars(
+        select(UserSession).where(
+            UserSession.user_id == target_user_id,
+            UserSession.active_organization_id == organization_id,
+        )
+    ).all()
+    for s in stale_sessions:
+        s.active_organization_id = None
+        s.active_team_id = None
+
+    session.commit()
+
+
 def assign_org_member(
     session: Session,
     *,
@@ -586,7 +872,7 @@ def assign_org_member(
     role: Role,
     team_ids: list[uuid.UUID],
 ) -> MemberResponse:
-    """Assign an existing verified user to an organization and optional teams (Admin-only)."""
+    """Local CLI helper (cli_assessor.py) for attaching/updating any role explicitly."""
     clean_email = email.strip().lower()
     user = session.scalar(select(User).where(func.lower(User.email) == clean_email))
     if user is None:
@@ -594,19 +880,7 @@ def assign_org_member(
             "No UPkeep user found with that email. Ask them to sign in once with Google first."
         )
 
-    valid_team_ids: list[uuid.UUID] = []
-    if team_ids:
-        found_teams = session.scalars(
-            select(Team).where(
-                Team.organization_id == organization_id,
-                Team.id.in_(team_ids),
-            )
-        ).all()
-        found_ids = {t.id for t in found_teams}
-        missing = [str(tid) for tid in team_ids if tid not in found_ids]
-        if missing:
-            raise MembershipValidationError("One or more team IDs do not belong to this organization.")
-        valid_team_ids = sorted(found_ids)
+    valid_team_ids = _validate_org_teams(session, organization_id=organization_id, team_ids=team_ids)
 
     org_mem = session.scalar(
         select(OrganizationMembership).where(
@@ -625,7 +899,7 @@ def assign_org_member(
     else:
         org_mem.role = role
 
-    if team_ids:
+    if valid_team_ids:
         existing_tms = session.scalars(
             select(TeamMembership).where(
                 TeamMembership.organization_id == organization_id,

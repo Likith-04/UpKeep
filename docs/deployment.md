@@ -2,10 +2,14 @@
 
 > **Status:** Prepared, **not deployed**. No Google Cloud resources have been provisioned yet.
 
-## Target Production Architecture
+## Target Production Architecture (M11 — Single Cloud Run Origin per `DEC-047`)
 
-- **Frontend:** Firebase Hosting (static React/Vite SPA build with **`VITE_API_BASE_URL=""`** and a **same-origin `/api/**` rewrite to Cloud Run** in `firebase.json` so `HttpOnly; SameSite=Lax; Secure` session cookies work reliably across all browsers without cross-site cookie blocking).
-- **Backend API:** Google Cloud Run (containerized FastAPI, stateless, non-root, `PORT=8000`, `linux/amd64`, `--no-access-log` so OAuth query strings are never logged).
+- **Frontend + Backend:** Single **Google Cloud Run** HTTPS origin serving both the built React SPA (`frontend/dist`) and FastAPI API (no Firebase Hosting cookie stripping — `upkeep_session` `HttpOnly; SameSite=Lax; Secure` works natively with zero CORS issues!).
+- **Database:** **Google Cloud SQL for PostgreSQL 18** via Unix socket connector (`--set-cloudsql-instances`).
+- **Jobs:** Dedicated Cloud Run Jobs for `alembic upgrade head` (migration job) and `python -m app.cli_demo provision --production` (assessor demo provisioning reading secrets from Secret Manager).
+- **Secrets & Automation:** Google Secret Manager, Artifact Registry, Cloud Scheduler (`X-Scheduler-Secret`), Cloud Logging, GitHub Actions WIF (`deploy.yml`).
+- **After the 14-day assessment:** Set `DEMO_LOGIN_ENABLED=false` and run the demo `disable` job.
+- **Note:** No GCP resources have been provisioned yet; `.github/workflows/deploy.yml` remains guarded until `vars.GCP_DEPLOY_ENABLED == 'true'`.
 - **Database:** Google Cloud SQL for PostgreSQL 18 (managed backups, private/connector access).
 - **Images:** Google Artifact Registry.
 - **Secrets:** Google Secret Manager (never baked into images or Git).

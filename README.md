@@ -7,16 +7,16 @@ It combines data from three independent external providers:
 - **OSV.dev API** — known security vulnerabilities for the installed version (bounded pagination, unknown severity preserved as `NULL`)
 - **GitHub REST API** — upstream repository activity, maintenance metrics, and archived status (SSRF-safe fixed host)
 
-> **Current Status:** `M8–M10` **implementation complete & tested** (uncommitted, awaiting review). **124 passing automated tests** (`112` backend pytest + `12` frontend Vitest), **`0` npm vulnerabilities**, **`0` pip-audit vulnerabilities** (both runtime and dev). Live Google OAuth sign-in awaits `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`; live Docker Compose boot awaits starting Docker Desktop; Google Cloud deployment is prepared (`docs/deployment.md`, `.github/workflows/deploy.yml`) and **not** yet provisioned.
+> **Current Status:** `M10.2` **implementation complete & tested** (uncommitted, awaiting review — final feature milestone before M11 GCP deployment). **135 passing automated tests** (`120` backend pytest + `15` frontend Vitest), **`0` npm vulnerabilities**, **`0` pip-audit vulnerabilities** (runtime & dev, including `argon2-cffi`). Local Docker Compose stack runs at **`http://localhost:8080`** with database revision **`0006_demo_auth_sandbox`**, Google OAuth configured, and optional restricted demo login (`DEMO_LOGIN_ENABLED`).
 
 ---
 
 ## Architecture & Security Highlights
 
 - **Frontend:** React 19, TypeScript 5.8, Vite 6, Tailwind CSS v4, React Router v7, Lucide React
-- **Backend:** Python 3.12, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x, Psycopg 3, Alembic, Authlib, `httpx`, `packaging`
-- **Database:** Native **PostgreSQL 18.4** locally (`upkeep_dev` / `upkeep_test`); **Google Cloud SQL for PostgreSQL 18** target in production
-- **Auth & RBAC:** Google OAuth 2.0 / OIDC (`authlib`), opaque SHA-256-hashed PostgreSQL sessions (`HttpOnly`, `SameSite=Lax`, `Secure` outside dev/test), CSRF (`X-CSRF-Token`), Admin / Manager / Member roles enforced on backend
+- **Backend:** Python 3.12, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.x, Psycopg 3, Alembic, Authlib, `argon2-cffi`, `httpx`, `packaging`
+- **Database:** Native **PostgreSQL 18.4** locally (`upkeep_dev` / `upkeep_test`); containerized PostgreSQL 18 (`upkeep_compose`, `/var/lib/postgresql`); **Google Cloud SQL for PostgreSQL 18** target in M11
+- **Auth, Demo Access & RBAC:** Google OAuth 2.0 / OIDC (`authlib`) is primary. Optional restricted **Demo Access** (`DEMO_LOGIN_ENABLED=false` by default) uses Argon2id-hashed `demo_credentials`, advisory-locked DB rate limiting, expiration/disable enforcement, and strict `organizations.is_demo` sandbox isolation (`UPkeep Demo Engineering`: `Backend Engineering`, `AI Engineering`, 7 accounts — no passwords in repo!). See [docs/operations.md](docs/operations.md) for provisioning & rotation commands.
 - **Automation & Reliability:** Reusable scheduler service, protected `POST /api/internal/scans/run`, CLI runner (`python -m app.cli_scan`), atomic stale scan recovery, bounded OSV pagination (`MAX_OSV_PAGES=5`), structured JSON stdout logging with `X-Request-ID`
 - **Containers & CI/CD:** Multi-stage `backend/Dockerfile` & `frontend/Dockerfile` (Nginx same-origin `/api/` proxy), `compose.yaml` (PG 18 `/var/lib/postgresql` layout, no host port `5432` collision), `.github/workflows/{ci,deploy}.yml` (WIF-guarded)
 

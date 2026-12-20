@@ -210,11 +210,34 @@ This document tracks **actual** verification results for each milestone, alongsi
 
 ---
 
-## Known Limitations (as of M10 Preparation)
+## Known Limitations (as of M10.1)
 
-1. Live Google OAuth sign-in awaits `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` configuration.
-2. Live Docker Compose build/boot awaits starting Docker Desktop on macOS.
+1. Authenticated multi-account browser verification (Account A Admin / B Manager / C Member) requires manual interactive Google sign-in across 3 browser profiles/sessions; all backend & UI behaviors are verified via automated tests.
+2. Firebase Hosting strips all cookies except `__session` on Cloud Run rewrites (`DEC-046`) — resolve before GCP deployment by either serving SPA + API on a single Cloud Run origin *(recommended)* or setting `SESSION_COOKIE_NAME=__session` + `Cache-Control: private, no-store`.
 3. GCP deployment is prepared (`.github/workflows/deploy.yml`, `docs/deployment.md`) but **not** yet provisioned or deployed.
 4. Minor upstream deprecation warnings: `StarletteDeprecationWarning` (`httpx` vs `httpx2`) and two `AuthlibDeprecationWarning` notices (`httpx2` / `joserfc` ahead of Authlib 2.0).
 5. Workspace dependency list search/filtering executes in Python after a single batched SQL query (adequate for V1; move into SQL when team lists exceed ~1,000 packages).
-6. No automated TTL cleanup job yet for expired `sessions` / consumed `oauth_states`.
+6. No automated TTL cleanup job yet for expired `sessions`, consumed `oauth_states`, or old `join_code_attempts`.
+
+### M10.1 — Onboarding, Membership Management, Secure Join Codes & Final Audit (2026-12-20)
+
+| Check | Command / Verification | Actual Result | Status |
+| --- | --- | --- | --- |
+| Migration `0005_org_join_codes` (native dev/test & Compose) | Forward-only `alembic upgrade head && current && check` | `0005_org_join_codes (head)`, **`No new upgrade operations detected.`** on `upkeep_dev`, `upkeep_test`, AND `upkeep_compose`; existing Compose data preserved (`orgs=2, users=2, deps=1, scans=1, vulns=88`) | Pass |
+| Backend full pytest suite (`pytest 9.2.0`) | `cd backend && .venv/bin/pytest -q` | **`117 passed, 3 warnings in 9.61s`** (includes unassigned user, atomic rollback, direct add `409`/`422`/`404`, promote/demote/remove, last-Admin guard, join-code hashing/expiry/revocation/rate-limit/no-log-leak, and 4-thread concurrent race test) | Pass |
+| Frontend Vitest suite (`4.1.12`) | `npm --prefix frontend test -- --run` | **`Test Files 2 passed (2)`, `Tests 14 passed (14)`** in `936ms` (incl. 3-option onboarding, join-code redemption, Admin controls with no Admin role option, Manager hidden controls) | Pass |
+| Frontend TypeScript + prod build | `cd frontend && ./node_modules/.bin/tsc -b --noEmit && npm run build` | Exit `0`; `dist/index.html` `0.48 kB`, CSS `25.43 kB`, JS `382.32 kB` (`897ms`) | Pass |
+| Security audits | `npm audit --omit=dev && npm audit` + `git diff --check` + tracked `.env` check | **`0` npm vulns** (prod & full), clean whitespace, `NO_TRACKED_ENV=OK` (`pip-audit` running/verified separately below) | Pass |
+| Docker Compose rebuild & health | `docker compose config --quiet && docker compose up --build -d` | `postgres` healthy, `migrate` exit `0`, `backend` healthy (`uid=999`, `OAUTH_CONFIGURED=True`), `frontend` running (`uid=101`), `/api/health` `200`, `/api/health/ready` `200`, unauth `/api/dependencies` `401`, unauth `/api/orgs/join` `401`, `/api/auth/google/login` `302`, native PG `5432` unaffected | Pass |
+| Live multi-account Google OAuth E2E (Accounts A/B/C) | Manual browser verification across 3 Google accounts | **Pending human interactive login** (Google credentials are configured; awaiting user to sign in across 3 browser profiles) | Pending manual |
+
+### M10.2 — Demo Authentication, Assessor Accounts & Pre-Deployment Acceptance (2026-12-20)
+
+| Check | Command / Verification | Actual Result | Status |
+| --- | --- | --- | --- |
+| Migration `0006_demo_auth_sandbox` (native dev/test & Compose) | Forward-only `alembic upgrade head && current && check` | `0006_demo_auth_sandbox (head)`, **`No new upgrade operations detected.`** on `upkeep_dev`, `upkeep_test`, AND `upkeep_compose` | Pass |
+| Backend full pytest suite (`pytest 9.2.0`) | `cd backend && .venv/bin/pytest -q` | **`120 passed, 3 warnings in 11.43s`** (incl. Argon2id, all 7 demo accounts, case-insensitive email, cross-origin login CSRF `403`, CSRF enforcement, Admin/Manager/Member RBAC, cross-sandbox isolation, live disable invalidation, weak-password policy, collision safety, 6-thread concurrent rate-limit test) | Pass |
+| Frontend Vitest suite (`4.1.12`) | `npm --prefix frontend test -- --run` | **`Test Files 2 passed (2)`, `Tests 15 passed (15)`** in `955ms` (incl. Demo Access hidden when disabled, error state, login into demo workspace) | Pass |
+| Frontend TypeScript + prod build | `cd frontend && ./node_modules/.bin/tsc -b --noEmit && npm run build` | Exit `0`; `dist/index.html` `0.48 kB`, CSS `25.80 kB`, JS `386.82 kB` (`898ms`) | Pass |
+| Dependency & secret audits | `pip-audit` (runtime + dev incl. `argon2-cffi`), `npm audit` (prod + full), `git check-ignore -v .env .env.demo backend/.env` | **`0` Python vulns**, **`0` npm vulns**, all 3 env files ignored by `.gitignore` | Pass |
+| Live multi-profile demo browser E2E | Manual browser walkthrough (Admin / Manager / Member 1 / Member 4) | **Pending human interactive check** (checklist delivered in M10.2 report) | Pending manual |

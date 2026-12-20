@@ -220,9 +220,13 @@ describe('UPkeep M8–M9 Authenticated Frontend', () => {
     fetchMock.mockReset()
   })
 
-  it('redirects unauthenticated visitors to Google Login page', async () => {
+  it('redirects unauthenticated visitors to Google Login page and hides demo login when disabled', async () => {
     fetchMock.mockImplementation(async (input) => {
-      if (String(input).endsWith('/api/auth/me')) return jsonResponse({ detail: 'Auth required' }, 401)
+      const url = String(input)
+      if (url.endsWith('/api/auth/me')) return jsonResponse({ detail: 'Auth required' }, 401)
+      if (url.endsWith('/api/auth/config')) {
+        return jsonResponse({ google_oauth_configured: true, demo_login_enabled: false })
+      }
       return jsonResponse({}, 404)
     })
 
@@ -230,9 +234,54 @@ describe('UPkeep M8–M9 Authenticated Frontend', () => {
     await waitFor(() => {
       expect(screen.getByText('Continue with Google')).toBeInTheDocument()
     })
+    expect(screen.queryByText('Demo Access')).not.toBeInTheDocument()
   })
 
-  it('shows onboarding screen when authenticated user has no organization yet', async () => {
+  it('shows Demo Access when enabled, handles errors, and logs into demo workspace', async () => {
+    let attempts = 0
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/api/auth/me')) return jsonResponse({ detail: 'Auth required' }, 401)
+      if (url.endsWith('/api/auth/config')) {
+        return jsonResponse({ google_oauth_configured: true, demo_login_enabled: true })
+      }
+      if (url.endsWith('/api/auth/demo/login') && init?.method === 'POST') {
+        attempts += 1
+        if (attempts === 1) return jsonResponse({ detail: 'Invalid email or password.' }, 401)
+        const authMe = makeAuthMe('manager', true)
+        return jsonResponse({
+          ...authMe,
+          active_workspace: { ...authMe.active_workspace!, is_demo: true },
+        })
+      }
+      if (url.endsWith('/api/health')) return jsonResponse(healthPayload)
+      if (url.endsWith('/api/workspace/summary')) return jsonResponse(summaryPayload)
+      return jsonResponse({}, 404)
+    })
+
+    renderAt('/')
+    await waitFor(() => {
+      expect(screen.getByText('Demo Access')).toBeInTheDocument()
+    })
+
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'manager@upkeep.demo' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'wrong' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Invalid email or password.')
+    })
+
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'valid-pass' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Total monitored')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Role: Manager')).toBeInTheDocument()
+  })
+
+  it('shows all 3 onboarding options (Create, Join, Waiting) when user has no organization', async () => {
     fetchMock.mockImplementation(async (input) => {
       if (String(input).endsWith('/api/auth/me')) return jsonResponse(makeAuthMe('admin', false))
       return jsonResponse({}, 404)
@@ -240,8 +289,46 @@ describe('UPkeep M8–M9 Authenticated Frontend', () => {
 
     renderAt('/')
     await waitFor(() => {
-      expect(screen.getByText('Create your workspace')).toBeInTheDocument()
+      expect(screen.getByText('Create an Organization')).toBeInTheDocument()
     })
+    expect(screen.getByText('Join an Organization')).toBeInTheDocument()
+    expect(screen.getByText('Waiting for an Administrator')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Copy email' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Refresh membership' })).toBeInTheDocument()
+  })
+
+  it('redeems a join code from onboarding and enters workspace as Member', async () => {
+    let joined = false
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/api/auth/me')) {
+        return jsonResponse(joined ? makeAuthMe('member', true) : makeAuthMe('admin', false))
+      }
+      if (url.endsWith('/api/orgs/join') && init?.method === 'POST') {
+        joined = true
+        return jsonResponse({
+          workspace: makeAuthMe('member', true).active_workspace,
+          already_member: false,
+        })
+      }
+      if (url.endsWith('/api/health')) return jsonResponse(healthPayload)
+      if (url.endsWith('/api/workspace/summary')) return jsonResponse(summaryPayload)
+      return jsonResponse({}, 404)
+    })
+
+    renderAt('/')
+    await waitFor(() => {
+      expect(screen.getByLabelText('Team join code')).toBeInTheDocument()
+    })
+    fireEvent.change(screen.getByLabelText('Team join code'), {
+      target: { value: 'UPK-ABCDE-FGHIJ-KLMNO-PQRST-UVWXYZ' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Join organization' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Total monitored')).toBeInTheDocument()
+    })
+    expect(screen.getByText('Role: Member')).toBeInTheDocument()
   })
 
   it('renders Overview with real summary metrics and recent scan activity', async () => {
@@ -414,6 +501,9 @@ describe('UPkeep M8–M9 Authenticated Frontend', () => {
       if (url.endsWith('/api/orgs/org-1/teams')) {
         return jsonResponse([{ id: 'team-1', organization_id: 'org-1', name: 'Core Team', slug: 'core-team', role: 'admin' }])
       }
+      if (url.endsWith('/api/orgs/org-1/join-codes')) {
+        return jsonResponse([])
+      }
       if (url.endsWith('/api/orgs/org-1/members')) {
         return jsonResponse([
           {
@@ -423,6 +513,14 @@ describe('UPkeep M8–M9 Authenticated Frontend', () => {
             role: 'admin',
             team_ids: ['team-1'],
             created_at: '2026-12-19T10:00:00Z',
+          },
+          {
+            user_id: 'user-2',
+            email: 'member@example.com',
+            display_name: 'Member User',
+            role: 'member',
+            team_ids: ['team-1'],
+            created_at: '2026-12-19T10:05:00Z',
           },
         ])
       }
@@ -479,5 +577,29 @@ describe('UPkeep M8–M9 Authenticated Frontend', () => {
     })
     expect(screen.getByText('Automated scan schedule')).toBeInTheDocument()
     expect(screen.getByText('Teams & member access')).toBeInTheDocument()
+    expect(screen.getByText('Team join codes')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Promote to Manager' })).toBeInTheDocument()
+    // Admin role must NOT be selectable in direct add dropdown
+    const roleSelect = screen.getByLabelText('Member role')
+    expect(roleSelect).not.toHaveTextContent('Admin')
+  })
+
+  it('hides Admin membership and join-code controls from Manager role', async () => {
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/api/auth/me')) return jsonResponse(makeAuthMe('manager'))
+      if (url.endsWith('/api/health')) return jsonResponse(healthPayload)
+      if (url.endsWith('/api/health/ready')) {
+        return jsonResponse({ status: 'ready', database: 'connected' })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    renderAt('/settings')
+    await waitFor(() => {
+      expect(screen.getByText('Platform & workspace status')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Teams & member access')).not.toBeInTheDocument()
+    expect(screen.queryByText('Team join codes')).not.toBeInTheDocument()
   })
 })

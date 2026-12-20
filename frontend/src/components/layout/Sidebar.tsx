@@ -113,9 +113,20 @@ export function Sidebar({ workspaceLabel, mobileOpen, onCloseMobile }: SidebarPr
             <p className="mt-1 truncate text-xs font-medium text-slate-700">{workspaceLabel}</p>
           )}
           {activeWorkspace && (
-            <span className="mt-1.5 inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-              Role: {ROLE_LABELS[activeWorkspace.role] ?? activeWorkspace.role}
-            </span>
+            <div className="mt-1.5 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                Role: {ROLE_LABELS[activeWorkspace.role] ?? activeWorkspace.role}
+              </span>
+              {!activeWorkspace.is_demo && (
+                <NavLink
+                  to="/onboarding"
+                  onClick={onCloseMobile}
+                  className="text-[11px] font-medium text-blue-700 hover:underline"
+                >
+                  + Join / create
+                </NavLink>
+              )}
+            </div>
           )}
         </div>
 
