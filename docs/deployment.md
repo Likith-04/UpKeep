@@ -1,7 +1,8 @@
-# UPkeep Deployment Guide (Google Cloud — M11 Deployed)
+# UPkeep Deployment Guide (Google Cloud — M11 Deployed & WIF CI/CD Verified)
 
-> **Status:** **LIVE** at `https://upkeep-408516373258.asia-south1.run.app` (revision `upkeep-00002-4hz`, commit `6bca5f7`).
-> **Note:** GitHub Actions WIF automated deployment stays inert until repo variables/secrets below are configured in GitHub Settings.
+> **Status:** **LIVE** at `https://upkeep-408516373258.asia-south1.run.app` (revision **`upkeep-00003-zp7`**, commit **`2108aa7`** / `2108aa7c16197d55f165a1d21a83fefe670aa41b`).
+> **Latest automated WIF deployment:** [GitHub Actions run `50619137963`](https://github.com/Likith-04/UpKeep/actions/runs/50619137963) (`completed | success`, all 12 steps), image `sha256:a1c0cbf47ce01343cd54edacf9f3cc4633e00c3859ca7787a67b7c322bd66dbe`, migration execution `upkeep-migrate-lp2nl`.
+> **Latest CI run:** [GitHub Actions run `50617913268`](https://github.com/Likith-04/UpKeep/actions/runs/50617913268) (`completed | success`).
 
 ## Target Production Architecture (Single Cloud Run Origin — `DEC-047`, `DEC-050`)
 

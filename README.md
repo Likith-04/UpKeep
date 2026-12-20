@@ -559,11 +559,11 @@ Live environment in **`causal-block-518214-t8`** (`asia-south1`, Mumbai):
 
 | Resource | Name / Identifier | Configuration |
 | --- | --- | --- |
-| **Cloud Run Service** | `upkeep` (`upkeep-00002-4hz`) | `1` vCPU, `1Gi` RAM, concurrency `10`, `min=0`, `max=3`, `PORT=8080`, `DB_POOL_SIZE=3`, `DB_MAX_OVERFLOW=2`, non-root `uid=999`, `--no-access-log` |
+| **Cloud Run Service** | `upkeep` (`upkeep-00003-zp7`) | `1` vCPU, `1Gi` RAM, concurrency `10`, `min=0`, `max=3`, `PORT=8080`, `DB_POOL_SIZE=3`, `DB_MAX_OVERFLOW=2`, non-root `uid=999`, `--no-access-log` |
 | **Cloud SQL** | `upkeep-pg18` / DB `upkeep_prod` | `POSTGRES_18`, `ENTERPRISE`, `db-f1-micro` (`614.4 MiB`), `10 GB` `PD_SSD`, `ZONAL` (no HA/replicas), daily backup `02:00` (7 retained), empty Authorized Networks (Unix socket only) |
 | **PostgreSQL Roles** | `upkeep_migrator`, `upkeep_app` | Both verified `NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOBYPASSRLS, NOINHERIT`, `member_of=[]`; `PUBLIC` revoked; default DML/sequence privileges granted to `upkeep_app` |
 | **Cloud Run Jobs** | `upkeep-migrate`, `upkeep-demo-provision` | `alembic upgrade head` (head `0006`) and `cli_demo provision --production --scan` running as `upkeep-migrator` SA |
-| **Artifact Registry** | `upkeep` (`asia-south1-docker.pkg.dev`) | Single-origin `linux/amd64` image (`upkeep:6bca5f7`, `378MB` disk / `81.8MB` compressed) |
+| **Artifact Registry** | `upkeep` (`asia-south1-docker.pkg.dev`) | Single-origin `linux/amd64` image (`upkeep:2108aa7c16197d55f165a1d21a83fefe670aa41b`, `sha256:a1c0cbf47ce01343cd54edacf9f3cc4633e00c3859ca7787a67b7c322bd66dbe`) |
 | **Secret Manager** | 13 secrets (no values exposed) | 5 web secrets (`upkeep-runtime` SA), `MIGRATION_DATABASE_URL` + 7 `DEMO_*_PASSWORD` secrets (`upkeep-migrator` SA only) |
 | **Cloud Scheduler** | `upkeep-scheduled-scans` | `0 3 * * *` (`Asia/Kolkata`), `POST /api/internal/scans/run` with `X-Scheduler-Secret` |
 | **Cloud Monitoring** | `upkeep-prod-ready` | HTTPS uptime check on `/api/health/ready` every `5m` |
@@ -575,13 +575,13 @@ Live environment in **`causal-block-518214-t8`** (`asia-south1`, Mumbai):
 
 ## 12. CI/CD Pipeline
 
-- **CI workflow ([.github/workflows/ci.yml](.github/workflows/ci.yml)):** Runs on every push to `main` and pull request — **passed all 4 jobs on commit `6bca5f7`** (`runs/50608218443`):
+- **CI workflow ([.github/workflows/ci.yml](.github/workflows/ci.yml)):** Runs on every push to `main` and pull request — **passed all 4 jobs on commit `2108aa7`** ([run `50617913268`](https://github.com/Likith-04/UpKeep/actions/runs/50617913268); prior green run on `6bca5f7`):
   1. `Backend tests, migrations & audit` (isolated `postgres:18` with explicit least-privilege `upkeep_test_user`, Alembic `upgrade head` + `check`, `pytest -q`, `pip-audit`).
   2. `Frontend tests, build & audit` (`npm ci`, Vitest, `tsc` + Vite build, `npm audit`).
   3. `Verify container builds` (builds root single-origin `Dockerfile`, `backend/Dockerfile`, and `frontend/Dockerfile`).
   4. `Lightweight secret & tracked-env check`.
 - **Deploy workflow ([.github/workflows/deploy.yml](.github/workflows/deploy.yml)):** Uses **Workload Identity Federation** (no JSON keys) to build/push `linux/amd64`, run `upkeep-migrate`, deploy `upkeep`, and execute post-deploy smoke checks.
-  - **Current status:** **Configured & guarded — not yet executed via GitHub Actions** (`skipped` on `6bca5f7` because `GCP_DEPLOY_ENABLED` and WIF repo variables/secrets have not yet been added in GitHub Settings). Initial live deployment was executed via `gcloud` using the exact same single-origin image.
+  - **Current status:** **OPERATIONAL — verified end-to-end via GitHub Actions** ([run `50619137963`](https://github.com/Likith-04/UpKeep/actions/runs/50619137963), `workflow_dispatch`, commit `2108aa7c16197d55f165a1d21a83fefe670aa41b`): all 12 steps succeeded, pushed image `sha256:a1c0cbf47ce01343cd54edacf9f3cc4633e00c3859ca7787a67b7c322bd66dbe` to Artifact Registry, ran migration `upkeep-migrate-lp2nl`, deployed Cloud Run revision **`upkeep-00003-zp7`**, and passed smoke checks.
 
 ---
 
@@ -646,7 +646,7 @@ Full troubleshooting & runbook: [docs/operations.md](docs/operations.md).
 | Automated testing & evaluation | pytest + Vitest + RTL + live matrix | [docs/evaluation.md](docs/evaluation.md) | `121` backend + `15` frontend passed; `0` audit vulns |
 | Architecture & technical decisions | Modular monolith + `DEC-001`–`DEC-051` | [docs/architecture.md](docs/architecture.md), [UPkeep_DECISION_LOG.md](UPkeep_DECISION_LOG.md) | Diagrams in README + decision log |
 | AI-assisted working log (max 1 page) | Concise log of AI usage & real catches | [docs/ai-working-log.md](docs/ai-working-log.md) | 28 lines (<= 1 page) |
-| Managed cloud deployment & CI/CD | Cloud Run + Cloud SQL PG 18 + WIF CI/CD | [docs/deployment.md](docs/deployment.md), [Dockerfile](Dockerfile), [.github/workflows/](.github/workflows/) | Live HTTPS URL + CI `runs/50608218443` green |
+| Managed cloud deployment & CI/CD | Cloud Run + Cloud SQL PG 18 + WIF CI/CD | [docs/deployment.md](docs/deployment.md), [Dockerfile](Dockerfile), [.github/workflows/](.github/workflows/) | Live HTTPS URL (`upkeep-00003-zp7`) + CI [`50617913268`](https://github.com/Likith-04/UpKeep/actions/runs/50617913268) + Deploy [`50619137963`](https://github.com/Likith-04/UpKeep/actions/runs/50619137963) |
 | Monitoring, maintenance & scaling | Health probes, JSON logs, uptime, 3k-user estimate | [docs/operations.md](docs/operations.md), [docs/deployment.md](docs/deployment.md) | Uptime check `upkeep-prod-ready` + ₹2,000 budget |
 
 ---
